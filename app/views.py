@@ -636,6 +636,103 @@ class URLFileUploadAPIView(APIView):
                 {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
                 )   
 
+class APIEndpointsAPIView(APIView):
+    """
+    GET /api-endpoints/
+
+    Returns a list of all available API endpoints in the application.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_description="Get all available API endpoints."
+    )
+    def get(self, request):
+        from django.urls import reverse
+        from django.conf import settings
+
+        endpoints = [
+            {
+                "name": "register",
+                "url": request.build_absolute_uri(reverse("register")),
+                "method": "POST",
+                "description": "User registration"
+            },
+            {
+                "name": "login",
+                "url": request.build_absolute_uri(reverse("login")),
+                "method": "POST",
+                "description": "User login"
+            },
+            {
+                "name": "me",
+                "url": request.build_absolute_uri(reverse("me")),
+                "method": "GET",
+                "description": "Get current user info and features"
+            },
+            {
+                "name": "my-features",
+                "url": request.build_absolute_uri(reverse("my-features")),
+                "method": "GET",
+                "description": "Get allowed features for current user"
+            },
+            {
+                "name": "uploaded-files",
+                "url": request.build_absolute_uri(reverse("uploaded-files")),
+                "method": "GET",
+                "description": "List uploaded files"
+            },
+            {
+                "name": "file-upload",
+                "url": request.build_absolute_uri(reverse("file-upload")),
+                "method": "POST",
+                "description": "Upload file for ETL processing"
+            },
+            {
+                "name": "fetch-random-users",
+                "url": request.build_absolute_uri(reverse("fetch-random-users")),
+                "method": "POST",
+                "description": "Fetch random users from API"
+            },
+            {
+                "name": "database-records",
+                "url": request.build_absolute_uri(reverse("database-records")),
+                "method": "GET/POST",
+                "description": "Get records from database table"
+            },
+            {
+                "name": "user-management",
+                "url": request.build_absolute_uri(reverse("user-management")),
+                "method": "GET/POST/DELETE",
+                "description": "User management (manager only)"
+            },
+            {
+                "name": "user-permissions",
+                "url": request.build_absolute_uri(reverse("user-permissions")),
+                "method": "GET/POST",
+                "description": "User permissions management"
+            },
+            {
+                "name": "task-status",
+                "url": f"{request.build_absolute_uri('/api/')}task-status/<task_id>/",
+                "method": "GET",
+                "description": "Check task status by task_id"
+            },
+            {
+                "name": "api-endpoints",
+                "url": request.build_absolute_uri(reverse("api-endpoints")),
+                "method": "GET",
+                "description": "List all API endpoints"
+            }
+        ]
+
+        return Response({
+            "total_endpoints": len(endpoints),
+            "endpoints": endpoints
+        })
+
+
 class UserPermissionsAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
