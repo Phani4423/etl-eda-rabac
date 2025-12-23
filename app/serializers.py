@@ -1,6 +1,6 @@
 
 from rest_framework import serializers
-from .models import UploadedFile
+from .models import UploadedFile, WebhookLog
 
 
 class FileUploadSerializer(serializers.Serializer):
@@ -47,3 +47,28 @@ class PermissionAssignmentSerializer(serializers.Serializer):
     can_add_user = serializers.BooleanField(default=False)
     can_delete_user = serializers.BooleanField(default=False)
     can_set_permissions = serializers.BooleanField(default=False)
+
+
+class WebhookSerializer(serializers.Serializer):
+    """
+    Serializer for webhook API POST requests.
+    - source: 'file_upload' or 'random_users'
+    - file: required for file_upload
+    - table_name: optional for file_upload
+    - count: required for random_users
+    """
+    source = serializers.ChoiceField(choices=[('file_upload', 'File Upload'), ('random_users', 'Random Users')])
+    file = serializers.FileField(required=False)
+    table_name = serializers.CharField(required=False, allow_blank=True)
+    count = serializers.IntegerField(required=False, min_value=1, max_value=100)
+
+
+class WebhookLogSerializer(serializers.ModelSerializer):
+    """
+    Serializer for WebhookLog model to display stored details.
+    """
+    user = serializers.StringRelatedField()  # Display username instead of ID
+
+    class Meta:
+        model = WebhookLog
+        fields = ('id', 'file_name', 'file_id', 'time', 'date', 'user', 'source', 'file_size', 'file_type', 'table_name', 'count', 'task_id', 'created_at')

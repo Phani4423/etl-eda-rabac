@@ -178,7 +178,10 @@ from .serializers import (
     FileUploadSerializer,
     RandomUserFetchSerializer,
     PermissionAssignmentSerializer,
+    WebhookSerializer,
+    WebhookLogSerializer,
 )
+from .models import WebhookLog
 
 import pandas as pd
 import io
@@ -186,6 +189,7 @@ from datetime import datetime
 import requests
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
+import uuid
 
 
 class TaskStatusAPIView(APIView):
@@ -256,9 +260,9 @@ class FileUploadAPIView(generics.GenericAPIView):
       - file (required): CSV / JSON / XML / Excel file
 
     Behaviour:
-      - This endpoint processes the file synchronously and saves data to MySQL table in row and column format.
+      - This endpoint enqueues a Celery task to process the file asynchronously and save data to MySQL table.
       - Saves metadata to UploadedFile model.
-      - Returns success message with number of rows saved.
+      - Returns task_id for status checking.
     """
 
     serializer_class = FileUploadSerializer
@@ -283,23 +287,43 @@ class FileUploadAPIView(generics.GenericAPIView):
         table_name = serializer.validated_data.get("table_name") or "uploaded_data"
 
         try:
-            # Load file to dataframe
-            df, fmt = load_file_to_dataframe(django_file)
-
-            # Save dataframe to MySQL table
-            df.to_sql(table_name, engine, if_exists="append", index=False)
-
-            # Save metadata for /uploaded-files/
-            UploadedFile.objects.create(
+            # Save metadata for /uploaded-files/ before processing
+            uploaded_file = UploadedFile.objects.create(
                 filename=django_file.name,
                 table_name=table_name,
                 user=user,
-                rows_added=0
+                rows_added=0  # Will be updated by the task
+            )
+
+            # Get file bytes
+            file_bytes = django_file.read()
+
+            from app.tasks import process_upload_task
+
+            # Enqueue Celery task after storing event details
+            task = process_upload_task.delay(file_bytes, table_name, user.id)
+
+            # Generate unique file_id
+            file_id = str(uuid.uuid4())
+
+            # Determine file type from extension
+            file_type = django_file.name.split('.')[-1].lower() if '.' in django_file.name else 'unknown'
+
+            # Save to WebhookLog
+            WebhookLog.objects.create(
+                file_name=django_file.name,
+                file_id=file_id,
+                user=user,
+                source="file_upload",
+                file_size=django_file.size,
+                file_type=file_type,
+                table_name=table_name,
+                task_id=task.id,
             )
 
             return Response(
-                {"message": "File uploaded successfully", "rows": len(df), "table": table_name},
-                status=status.HTTP_201_CREATED,
+                {"message": "File upload task queued", "task_id": task.id, "table": table_name},
+                status=status.HTTP_202_ACCEPTED,
             )
 
         except Exception as e:
@@ -339,16 +363,28 @@ class FetchRandomUsersAPIView(generics.GenericAPIView):
         try:
             from app.tasks import fetch_random_users_task
 
-            # Trigger background task
+            # Generate unique file_id
+            file_id = str(uuid.uuid4())
+
+            # Trigger background task first to get task_id
             task = fetch_random_users_task.delay(count, user.id)
 
-            #  REGISTER REAL-TIME API INGESTION
+            # Save to WebhookLog
+            WebhookLog.objects.create(
+                file_name="random_users_api.json",
+                file_id=file_id,
+                user=user,
+                source="random_users",
+                count=count,
+                task_id=task.id,
+            )
+
+            # Save to UploadedFile
             UploadedFile.objects.create(
                 filename="random_users_api.json",
                 table_name="random_users",
                 user=user,
                 rows_added=count
-                
             )
 
             return Response(
@@ -615,16 +651,18 @@ class URLFileUploadAPIView(APIView):
             response.raise_for_status()
             file_bytes = response.content
 
-            from app.tasks import process_upload_task
-
-            task = process_upload_task.delay(file_bytes, table_name, user.id)
-
-            # Save metadata for /uploaded-files/
-            UploadedFile.objects.create(
+            # Save metadata for /uploaded-files/ before processing
+            uploaded_file = UploadedFile.objects.create(
                 filename=url.split('/')[-1],  # Use filename from URL
                 table_name=table_name,
-                user=user
+                user=user,
+                rows_added=0  # Will be updated by the task
             )
+
+            from app.tasks import process_upload_task
+
+            # Enqueue Celery task after storing event details
+            task = process_upload_task.delay(file_bytes, table_name, user.id, uploaded_file.id)
 
             return Response(
                 {"message": "Task queued", "task_id": task.id},
@@ -634,7 +672,45 @@ class URLFileUploadAPIView(APIView):
         except Exception as e:
             return Response(
                 {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
-                )   
+                )
+
+
+class WebhookAPIView(generics.GenericAPIView):
+    """
+    GET /webhook/
+
+    Returns all webhook logs stored in the WebhookLog table.
+    Requires read permission.
+    """
+
+    serializer_class = WebhookSerializer
+    renderer_classes = (JSONRenderer, BrowsableAPIRenderer)
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        """
+        GET /webhook/
+
+        Returns all webhook logs stored in the WebhookLog table.
+        Requires read permission.
+        """
+        user = request.user
+        if not validate_permissions(user, "read"):
+            return Response(
+                {"error": "Access denied by ABAC policy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Filter webhook logs by user's organizations if user has organizations
+        queryset = WebhookLog.objects.all()
+        if user.organizations.exists():
+            queryset = queryset.filter(
+                user__organizations__in=user.organizations.all()
+            ).distinct()
+
+        serializer = WebhookLogSerializer(queryset, many=True)
+        return Response(serializer.data)
+
 
 class APIEndpointsAPIView(APIView):
     """

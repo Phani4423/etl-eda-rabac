@@ -101,6 +101,25 @@ class UploadedFile(models.Model):
         return f"{self.filename} uploaded by {self.user.username}"
 
 
+# WebhookLog model for logging webhook details before Celery tasks
+class WebhookLog(models.Model):
+    file_name = models.CharField(max_length=255)
+    file_id = models.CharField(max_length=255, unique=True)  # Generated unique ID
+    time = models.TimeField(auto_now_add=True)
+    date = models.DateField(auto_now_add=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    source = models.CharField(max_length=50)  # 'file_upload' or 'random_users'
+    file_size = models.PositiveIntegerField(blank=True, null=True)  # File size in bytes
+    file_type = models.CharField(max_length=50, blank=True, null=True)  # File extension or type
+    table_name = models.CharField(max_length=255, blank=True, null=True)  # Target table name
+    count = models.PositiveIntegerField(blank=True, null=True)  # For random_users, number of users to fetch
+    task_id = models.CharField(max_length=255, blank=True, null=True)  # Celery task ID for tracking
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"Webhook log for {self.file_name} by {self.user.username} from {self.source}"
+
+
 # Register models in admin
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
@@ -136,3 +155,8 @@ class PolicyAdmin(admin.ModelAdmin):
 class UploadedFileAdmin(admin.ModelAdmin):
     list_display = ("filename", "user", "uploaded_at", "table_name")
     search_fields = ("filename", "user__username", "table_name")
+
+
+class WebhookLogAdmin(admin.ModelAdmin):
+    list_display = ("file_name", "file_id", "user", "source", "date", "time")
+    search_fields = ("file_name", "user__username", "source")

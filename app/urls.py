@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import FileUploadAPIView, FetchRandomUsersAPIView, TaskStatusAPIView, RegisterAPIView, LoginAPIView, MeAPIView, UserFeaturesAPIView, UploadedFileListAPIView, DatabaseRecordsAPIView, UserManagementAPIView, UserPermissionsAPIView # Import UserManagementAPIView and UserPermissionsAPIView
+from .views import FileUploadAPIView, FetchRandomUsersAPIView, TaskStatusAPIView, RegisterAPIView, LoginAPIView, MeAPIView, UserFeaturesAPIView, UploadedFileListAPIView, DatabaseRecordsAPIView, UserManagementAPIView, UserPermissionsAPIView, WebhookAPIView # Import UserManagementAPIView and UserPermissionsAPIView
 
 urlpatterns = [
     path("register/", RegisterAPIView.as_view(), name="register"),
@@ -13,4 +13,5 @@ urlpatterns = [
     path("database-records/", DatabaseRecordsAPIView.as_view(), name="database-records"),  # New endpoint
     path("user-management/", UserManagementAPIView.as_view(), name="user-management"),  # Manager user management actions
     path("user-permissions/", UserPermissionsAPIView.as_view(), name="user-permissions"),  # New endpoint for user permissions
-]
+    path("webhook/", WebhookAPIView.as_view(), name="webhook"),  # New webhook endpoint
+ ]
