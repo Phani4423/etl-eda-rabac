@@ -1,0 +1,11 @@
+Django>=5.2
+djangorestframework
+drf-yasg
+pandas
+sqlalchemy
+pymysql
+requests
+celery>=5.0
+redis
+django-celery-results
+mysqlclient  # if you switch to MySQL

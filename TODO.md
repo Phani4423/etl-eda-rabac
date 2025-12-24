@@ -1,0 +1,7 @@
+- [x] Remove .git directory
+- [x] Initialize new git repo
+- [ ] Add remote origin https://github.com/Phani4423/etl-eda-rabac.git
+- [ ] Add all files to staging
+- [ ] Commit files with message "Initial commit"
+- [ ] Create new branch "uplode api updated"
+- [ ] Push branch to remote
