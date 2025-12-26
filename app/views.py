@@ -148,18 +148,20 @@ class LoginAPIView(APIView):
             email = serializer.validated_data["email"]
             password = serializer.validated_data["password"]
 
-            from django.contrib.auth import get_user_model
+            from django.contrib.auth import authenticate, get_user_model
+            from rest_framework.authtoken.models import Token
 
             User = get_user_model()
-
             try:
-                user = User.objects.get(email=email, password=password)
-                from rest_framework.authtoken.models import Token
-
-                token, _ = Token.objects.get_or_create(user=user)
-                return Response(
-                    {"token": token.key, "username": user.username, "role": user.role}
-                )
+                user_obj = User.objects.get(email=email)
+                user = authenticate(username=user_obj.username, password=password)
+                if user:
+                    token, _ = Token.objects.get_or_create(user=user)
+                    return Response(
+                        {"token": token.key, "username": user.username, "role": user.role}
+                    )
+                else:
+                    return Response({"error": "Invalid credentials"}, status=400)
             except User.DoesNotExist:
                 return Response({"error": "Invalid credentials"}, status=400)
         return Response(serializer.errors, status=400)
@@ -215,6 +217,10 @@ class TaskStatusAPIView(APIView):
 DB_URL = "mysql+pymysql://root:root@localhost:3306/new_etl_db"
 engine = create_engine(DB_URL, echo=False, future=True)
 
+# SQLAlchemy engine for etl_main_db
+ETL_MAIN_DB_URL = "mysql+pymysql://root:root@localhost:3306/etl_main_db"
+etl_main_engine = create_engine(ETL_MAIN_DB_URL, echo=False, future=True)
+
 
 #   EXTRACT (from FILE)
 def load_file_to_dataframe(django_file):
@@ -252,18 +258,7 @@ def load_file_to_dataframe(django_file):
 
 #   VIEW 1: FILE → ETL → MySQL (OLD CODE)
 class FileUploadAPIView(generics.GenericAPIView):
-    """
-    POST /upload/
-
-    Form-data:
-      - table_name (optional): MySQL table (default: uploaded_data)
-      - file (required): CSV / JSON / XML / Excel file
-
-    Behaviour:
-      - This endpoint enqueues a Celery task to process the file asynchronously and save data to MySQL table.
-      - Saves metadata to UploadedFile model.
-      - Returns task_id for status checking.
-    """
+    
 
     serializer_class = FileUploadSerializer
     parser_classes = (MultiPartParser, FormParser)
@@ -304,22 +299,23 @@ class FileUploadAPIView(generics.GenericAPIView):
                 rows_added=0  # Will be updated by the task
             )
 
-            # Get file bytes
-            file_bytes = django_file.read()
-
-            from app.tasks import process_upload_task
-
-            # Enqueue Celery task after storing event details
-            task = process_upload_task.delay(file_bytes, table_name, user.id)
-
             # Generate unique file_id
             file_id = str(uuid.uuid4())
 
             # Determine file type from extension
             file_type = django_file.name.split('.')[-1].lower() if '.' in django_file.name else 'unknown'
 
-            # Save to WebhookLog
-            WebhookLog.objects.create(
+            # Save file to temporary location
+            import os
+            import tempfile
+            temp_dir = tempfile.gettempdir()
+            temp_file_path = os.path.join(temp_dir, f"{file_id}_{django_file.name}")
+            with open(temp_file_path, 'wb') as temp_file:
+                for chunk in django_file.chunks(): 
+                    temp_file.write(chunk)
+
+            # Save to WebhookLog with status='pending' and file_path
+            webhook = WebhookLog.objects.create(
                 file_name=django_file.name,
                 file_id=file_id,
                 user=user,
@@ -327,11 +323,22 @@ class FileUploadAPIView(generics.GenericAPIView):
                 file_size=django_file.size,
                 file_type=file_type,
                 table_name=table_name,
-                task_id=task.id,
+                status='pending',
+                file_path=temp_file_path,
             )
 
+            # Trigger the Celery task to process the webhook
+            from app.tasks import process_webhook_task
+            task = process_webhook_task.delay(webhook.id)
+
             return Response(
-                {"message": "File upload task queued", "task_id": task.id, "table": table_name},
+                {
+                    "message": "File uploaded and processing pipeline started",
+                    "file_id": file_id,
+                    "task_id": task.id,
+                    "table": table_name,
+                    "pipeline": ["upload", "validation", "main_db_storage"]
+                },
                 status=status.HTTP_202_ACCEPTED,
             )
 
@@ -370,22 +377,17 @@ class FetchRandomUsersAPIView(generics.GenericAPIView):
         count = serializer.validated_data.get("count", 2)
 
         try:
-            from app.tasks import fetch_random_users_task
-
             # Generate unique file_id
             file_id = str(uuid.uuid4())
 
-            # Trigger background task first to get task_id
-            task = fetch_random_users_task.delay(count, user.id)
-
-            # Save to WebhookLog
-            WebhookLog.objects.create(
+            # Save to WebhookLog with status='pending'
+            webhook = WebhookLog.objects.create(
                 file_name="random_users_api.json",
                 file_id=file_id,
                 user=user,
                 source="random_users",
                 count=count,
-                task_id=task.id,
+                status='pending',
             )
 
             # Save to UploadedFile
@@ -395,6 +397,10 @@ class FetchRandomUsersAPIView(generics.GenericAPIView):
                 user=user,
                 rows_added=count
             )
+
+            # Trigger the Celery task to process the webhook
+            from app.tasks import process_webhook_task
+            task = process_webhook_task.delay(webhook.id)
 
             return Response(
                 {
@@ -686,9 +692,9 @@ class URLFileUploadAPIView(APIView):
 
 class WebhookAPIView(generics.GenericAPIView):
     """
-    GET /webhook/
+    GET /webhook/ - Returns all webhook logs
+    GET /webhook/<file_id>/ - Returns single webhook log by file_id
 
-    Returns all webhook logs stored in the WebhookLog table.
     Requires read permission.
     """
 
@@ -698,9 +704,9 @@ class WebhookAPIView(generics.GenericAPIView):
 
     def get(self, request, *args, **kwargs):
         """
-        GET /webhook/
+        GET /webhook/ - Returns all webhook logs
+        GET /webhook/<file_id>/ - Returns single webhook log by file_id
 
-        Returns all webhook logs stored in the WebhookLog table.
         Requires read permission.
         """
         user = request.user
@@ -710,15 +716,36 @@ class WebhookAPIView(generics.GenericAPIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Filter webhook logs by user's organizations if user has organizations
-        queryset = WebhookLog.objects.all()
-        if user.organizations.exists():
-            queryset = queryset.filter(
-                user__organizations__in=user.organizations.all()
-            ).distinct()
+        file_id = kwargs.get('file_id')
+        if file_id:
+            # Single webhook retrieval
+            try:
+                webhook = WebhookLog.objects.get(file_id=file_id)
+                # Check if user has access to this webhook (same organization)
+                if user.organizations.exists() and not user.organizations.filter(
+                    users__webhooklog__file_id=file_id
+                ).exists():
+                    return Response(
+                        {"error": "Access denied. Webhook not found or access denied."},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+                serializer = WebhookLogSerializer(webhook)
+                return Response(serializer.data)
+            except WebhookLog.DoesNotExist:
+                return Response(
+                    {"error": "Webhook not found"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+        else:
+            # List all webhooks
+            queryset = WebhookLog.objects.all()
+            if user.organizations.exists():
+                queryset = queryset.filter(
+                    user__organizations__in=user.organizations.all()
+                ).distinct()
 
-        serializer = WebhookLogSerializer(queryset, many=True)
-        return Response(serializer.data)
+            serializer = WebhookLogSerializer(queryset, many=True)
+            return Response(serializer.data)
 
 
 class APIEndpointsAPIView(APIView):

@@ -71,4 +71,4 @@ class WebhookLogSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = WebhookLog
-        fields = ('id', 'file_name', 'file_id', 'time', 'date', 'user', 'source', 'file_size', 'file_type', 'table_name', 'count', 'task_id', 'created_at')
+        fields = ('id', 'file_name', 'file_id', 'time', 'date', 'user', 'source', 'file_size', 'file_type', 'table_name', 'count', 'task_id', 'status', 'file_path', 'created_at')

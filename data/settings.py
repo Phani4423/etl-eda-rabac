@@ -94,6 +94,14 @@ DATABASES = {
         'PASSWORD': 'root',
         'HOST': 'localhost',
         'PORT': '3306',
+    },
+    'etl_main_db': {
+        'ENGINE': 'django.db.backends.mysql',
+        'NAME': 'etl_main_db',
+        'USER': 'root',
+        'PASSWORD': 'root',
+        'HOST': 'localhost',
+        'PORT': '3306',
     }
 }
 

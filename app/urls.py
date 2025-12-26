@@ -14,4 +14,5 @@ urlpatterns = [
     path("user-management/", UserManagementAPIView.as_view(), name="user-management"),  # Manager user management actions
     path("user-permissions/", UserPermissionsAPIView.as_view(), name="user-permissions"),  # New endpoint for user permissions
     path("webhook/", WebhookAPIView.as_view(), name="webhook"),  # New webhook endpoint
+    path("webhook/<str:file_id>/", WebhookAPIView.as_view(), name="webhook-detail"),  # Single webhook retrieval
  ]
