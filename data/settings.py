@@ -26,7 +26,7 @@ SECRET_KEY = 'django-insecure-t70b$@ufgnhwrjnbp-%ry587ypddbesq1nmz#@u(wpgcj4*-i^
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = ['*']
 
 
 # Application definition
@@ -44,6 +44,7 @@ INSTALLED_APPS = [
     'rest_framework.authtoken',
     'app.apps.AppConfig',
     'drf_yasg',
+    'corsheaders',
 ]
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": [
@@ -57,6 +58,7 @@ REST_FRAMEWORK = {
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -172,4 +174,34 @@ SWAGGER_SETTINGS = {
 }
 
 # After this change, run these commands in your terminal (not in this file):
+
+CORS_ALLOWED_ORIGINS = [
+    "https://unsectarian-moralless-merissa.ngrok-free.dev",
+    "http://localhost:3000",  # If you have a frontend
+    "http://127.0.0.1:3000",
+]
+CORS_ALLOW_ALL_ORIGINS = True  # Allow all origins for development
+CORS_ALLOW_CREDENTIALS = True  # Allow credentials (cookies, authorization headers)
+CORS_ALLOW_HEADERS = [
+    'accept',
+    'accept-encoding',
+    'authorization',
+    'content-type',
+    'dnt',
+    'origin',
+    'user-agent',
+    'x-csrftoken',
+    'x-requested-with',
+]
+CORS_ALLOW_METHODS = [
+    'DELETE',
+    'GET',
+    'OPTIONS',
+    'PATCH',
+    'POST',
+    'PUT',
+]
+
+# For ngrok HTTPS forwarding
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 

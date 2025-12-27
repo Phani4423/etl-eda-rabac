@@ -137,7 +137,10 @@ class RegisterAPIView(APIView):
 
 # ========== User Login =============
 
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
 
+@method_decorator(csrf_exempt, name='dispatch')
 class LoginAPIView(APIView):
     permission_classes = [AllowAny]
 
@@ -158,7 +161,8 @@ class LoginAPIView(APIView):
                 if user:
                     token, _ = Token.objects.get_or_create(user=user)
                     return Response(
-                        {"token": token.key, "username": user.username, "role": user.role}
+                        {"token": token.key, "username": user.username, "email": user.email, "role": user.role},
+                        status=status.HTTP_201_CREATED
                     )
                 else:
                     return Response({"error": "Invalid credentials"}, status=400)
