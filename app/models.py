@@ -111,6 +111,22 @@ class UploadedFile(models.Model):
         return f"{self.filename} uploaded by {self.user.username}"
 
 
+# FileDetails model for storing detailed file information uploaded by user
+class FileDetails(models.Model):
+    file_id = models.CharField(max_length=255, unique=True)  # Same as WebhookLog file_id
+    filename = models.CharField(max_length=255)
+    table_name = models.CharField(max_length=255, blank=True, null=True)
+    file_size = models.PositiveIntegerField()  # File size in bytes
+    file_type = models.CharField(max_length=50)  # File extension or type
+    temp_path = models.CharField(max_length=500)  # Temporary file path
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=20, default='stored')  # 'stored', 'processing', 'processed', 'failed'
+
+    def __str__(self):
+        return f"File details for {self.filename} by {self.user.username}"
+
+
 # WebhookLog model for logging webhook details before Celery tasks
 class WebhookLog(models.Model):
     STATUS_CHOICES = [
@@ -193,6 +209,11 @@ class PolicyAdmin(admin.ModelAdmin):
 class UploadedFileAdmin(admin.ModelAdmin):
     list_display = ("filename", "user", "uploaded_at", "table_name")
     search_fields = ("filename", "user__username", "table_name")
+
+
+class FileDetailsAdmin(admin.ModelAdmin):
+    list_display = ("filename", "file_id", "user", "file_size", "file_type", "uploaded_at")
+    search_fields = ("filename", "user__username", "file_id")
 
 
 class WebhookLogAdmin(admin.ModelAdmin):

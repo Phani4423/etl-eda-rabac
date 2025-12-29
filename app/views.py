@@ -1,7 +1,7 @@
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.authtoken.models import Token
 from rest_framework import generics, status
-from .models import UploadedFile
+from .models import UploadedFile, FileDetails
 
 
 # List all uploaded files for users with read permission
@@ -190,6 +190,7 @@ from .serializers import (
 from .models import WebhookLog
 
 import pandas as pd
+import numpy as np
 import io
 from datetime import datetime
 import requests
@@ -331,7 +332,7 @@ class FileUploadAPIView(generics.GenericAPIView):
                 file_path=temp_file_path,
             )
 
-            # Automatically trigger start_processing via HTTP request (visible in ngrok)
+            # Step 1: Store file details via HTTP request
             import requests
             from django.conf import settings
             from rest_framework.authtoken.models import Token
@@ -340,7 +341,6 @@ class FileUploadAPIView(generics.GenericAPIView):
             try:
                 token = Token.objects.get(user=user)
             except Token.DoesNotExist:
-                # If no token, create one
                 token = Token.objects.create(user=user)
 
             headers = {
@@ -348,30 +348,56 @@ class FileUploadAPIView(generics.GenericAPIView):
                 'Content-Type': 'application/json'
             }
 
-            # Make HTTP request to start-processing endpoint
-            # Assuming ngrok is tunneling localhost:8000
-            base_url = getattr(settings, 'BASE_URL', 'https://unsectarian-moralless-merissa.ngrok-free.dev')
-            start_processing_url = f'{base_url}/api/webhook/start-processing/'
+            # Make HTTP request to store-file-details endpoint
+            base_url = getattr(settings, 'BASE_URL', 'http://127.0.0.1:8000')
+            store_details_url = f'{base_url}/api/store-file-details/'
 
-            print(f"🔗 MAKING HTTP REQUEST TO: {start_processing_url}")
-            print(f"📤 REQUEST DATA: {{'file_id': '{file_id}'}}")
+            store_data = {
+                'file_id': file_id,
+                'filename': django_file.name,
+                'table_name': table_name,
+                'file_size': django_file.size,
+                'file_type': file_type,
+                'temp_path': temp_file_path
+            }
+
+            print(f"🔗 MAKING HTTP REQUEST TO STORE FILE DETAILS: {store_details_url}")
+            print(f"📤 REQUEST DATA: {store_data}")
             print(f"🔑 HEADERS: Authorization: Token {token.key[:10]}...")
 
-            response = requests.post(start_processing_url, json={'file_id': file_id}, headers=headers)
+            try:
+                response = requests.post(store_details_url, json=store_data, headers=headers, timeout=10)
+                print(f"📥 STORE DETAILS RESPONSE STATUS: {response.status_code}")
+                print(f"📥 STORE DETAILS RESPONSE BODY: {response.text}")
 
-            print(f"📥 RESPONSE STATUS: {response.status_code}")
-            print(f"📥 RESPONSE BODY: {response.text}")
+                if response.status_code not in [200, 201]:
+                    print(f"❌ STORE FILE DETAILS FAILED - Status: {response.status_code}, Response: {response.text}")
+                    raise Exception(f"Failed to store file details: {response.text}")
+            except requests.exceptions.RequestException as e:
+                print(f"❌ STORE FILE DETAILS REQUEST FAILED: {e}")
+                raise Exception(f"Failed to store file details: {e}")
 
-            if response.status_code == 202:
-                start_data = response.json()
-                task_id = start_data.get('task_id')
-                print(f"✅ START PROCESSING SUCCESSFUL - Task ID: {task_id}")
-            else:
-                print(f"❌ START PROCESSING FAILED - Status: {response.status_code}, Response: {response.text}")
-                return Response(
-                    {"error": f"Failed to start processing: {response.text}"},
-                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
-                )
+            # Step 2: Trigger processing via HTTP request
+            trigger_processing_url = f'{base_url}/api/webhook/trigger-processing/'
+
+            print(f"🔗 MAKING HTTP REQUEST TO TRIGGER PROCESSING: {trigger_processing_url}")
+            print(f"📤 REQUEST DATA: {{'file_id': '{file_id}'}}")
+
+            try:
+                response = requests.post(trigger_processing_url, json={'file_id': file_id}, headers=headers, timeout=10)
+                print(f"📥 TRIGGER PROCESSING RESPONSE STATUS: {response.status_code}")
+                print(f"📥 TRIGGER PROCESSING RESPONSE BODY: {response.text}")
+
+                if response.status_code == 202:
+                    processing_data = response.json()
+                    task_id = processing_data.get('task_id')
+                    print(f"✅ TRIGGER PROCESSING SUCCESSFUL - Task ID: {task_id}")
+                else:
+                    print(f"❌ TRIGGER PROCESSING FAILED - Status: {response.status_code}, Response: {response.text}")
+                    raise Exception(f"Failed to trigger processing: {response.text}")
+            except requests.exceptions.RequestException as e:
+                print(f"❌ TRIGGER PROCESSING REQUEST FAILED: {e}")
+                raise Exception(f"Failed to trigger processing: {e}")
 
             return Response(
                 {
@@ -498,6 +524,8 @@ class DatabaseRecordsAPIView(APIView):
             # Use SQLAlchemy engine to fetch all data
             query = f"SELECT * FROM `{table_name}`"
             df = pd.read_sql(query, engine)
+            # Handle NaN values to make JSON compliant
+            df = df.replace({np.nan: None})
             data = df.to_dict(orient="records")
             return Response({"records": data})
         except Exception as e:
@@ -536,6 +564,8 @@ class DatabaseRecordsAPIView(APIView):
         try:
             query = f"SELECT * FROM `{table_name}`"
             df = pd.read_sql(query, engine)
+            # Handle NaN values to make JSON compliant
+            df = df.replace({np.nan: None})
             data = df.to_dict(orient="records")
             return Response({"records": data})
         except Exception as e:
@@ -963,12 +993,323 @@ class StartProcessingWebhookAPIView(APIView):
             )
 
 
+class StoreMetadataAPIView(APIView):
+    """
+    POST /store-metadata/
+
+    Stores metadata for data stored in new_etl_db.
+    Accepts file_id and creates metadata entry.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_description="Store metadata for data in new_etl_db",
+        request_body=openapi.Schema(
+            type=openapi.TYPE_OBJECT,
+            required=["file_id"],
+            properties={
+                "file_id": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="File ID from upload response"
+                ),
+            },
+        ),
+    )
+    def post(self, request):
+        print(f"🚀 STORE-METADATA ENDPOINT CALLED: {request.method} {request.path}")
+        print(f"📤 REQUEST DATA: {request.data}")
+        print(f"👤 USER: {request.user.username}")
+
+        user = request.user
+        if not validate_permissions(user, "upload"):
+            return Response(
+                {"error": "Access denied by ABAC policy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        file_id = request.data.get("file_id")
+        if not file_id:
+            return Response(
+                {"error": "file_id is required"}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # Get WebhookLog by file_id and check status
+            webhook_log = WebhookLog.objects.get(file_id=file_id, status='temp_completed')
+            if webhook_log.user != user:
+                return Response(
+                    {"error": "Access denied. File not owned by user."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            # Create metadata webhook or update existing
+            # For now, update the existing webhook with metadata stored flag
+            webhook_log.status = 'metadata_stored'
+            webhook_log.save()
+
+            # Automatically trigger promote-to-main endpoint via HTTP request
+            import requests
+            from django.conf import settings
+            from rest_framework.authtoken.models import Token
+
+            # Get user's token for authentication
+            try:
+                token = Token.objects.get(user=user)
+            except Token.DoesNotExist:
+                token = Token.objects.create(user=user)
+
+            headers = {
+                'Authorization': f'Token {token.key}',
+                'Content-Type': 'application/json'
+            }
+
+            # Make HTTP request to promote-to-main endpoint
+            base_url = getattr(settings, 'BASE_URL', 'http://127.0.0.1:8000')
+            promote_url = f'{base_url}/api/webhook/promote-to-main/'
+
+            print(f"🔗 STORE-METADATA TRIGGERING PROMOTE-TO-MAIN: {promote_url}")
+            print(f"📤 REQUEST DATA: {{'file_id': '{file_id}'}}")
+            print(f"🔑 HEADERS: Authorization: Token {token.key[:10]}...")
+
+            try:
+                response = requests.post(promote_url, json={'file_id': file_id}, headers=headers, timeout=10)
+                print(f"📥 PROMOTE-TO-MAIN RESPONSE STATUS: {response.status_code}")
+                print(f"📥 PROMOTE-TO-MAIN RESPONSE BODY: {response.text}")
+
+                if response.status_code == 202:
+                    promote_data = response.json()
+                    promote_task_id = promote_data.get('task_id')
+                    print(f"✅ PROMOTE-TO-MAIN TRIGGERED SUCCESSFULLY - Task ID: {promote_task_id}")
+                else:
+                    print(f"❌ Failed to trigger promote-to-main: {response.status_code} {response.text}")
+                    raise Exception(f"Failed to trigger promote-to-main: {response.text}")
+            except requests.exceptions.RequestException as e:
+                print(f"❌ Request failed: {e}")
+                raise Exception(f"Failed to trigger promote-to-main: {e}")
+
+            return Response(
+                {
+                    "message": "Metadata stored successfully, triggering MAIN DB promotion",
+                    "file_id": file_id,
+                    "task_id": promote_task_id,
+                    "status": "METADATA_STORED"
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        except WebhookLog.DoesNotExist:
+            return Response(
+                {"error": "File not found or not ready for metadata storage"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except Exception as e:
+            return Response(
+                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class StoreFileDetailsAPIView(APIView):
+    """
+    POST /api/store-file-details/
+
+    Stores detailed file information uploaded by user.
+    Creates or updates file metadata entry.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_description="Store detailed file information uploaded by user",
+        request_body=openapi.Schema(
+            type=openapi.TYPE_OBJECT,
+            required=["file_id", "filename", "file_size", "file_type", "temp_path"],
+            properties={
+                "file_id": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="Unique file identifier"
+                ),
+                "filename": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="Original filename"
+                ),
+                "table_name": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="Target table name (optional)"
+                ),
+                "file_size": openapi.Schema(
+                    type=openapi.TYPE_INTEGER,
+                    description="File size in bytes"
+                ),
+                "file_type": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="File extension/type"
+                ),
+                "temp_path": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="Temporary file path"
+                ),
+            },
+        ),
+    )
+    def post(self, request):
+        print(f"🚀 STORE-FILE-DETAILS ENDPOINT CALLED: {request.method} {request.path}")
+        print(f"📤 REQUEST DATA: {request.data}")
+        print(f"👤 USER: {request.user.username}")
+
+        user = request.user
+        if not validate_permissions(user, "upload"):
+            return Response(
+                {"error": "Access denied by ABAC policy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Validate required fields
+        required_fields = ['file_id', 'filename', 'file_size', 'file_type', 'temp_path']
+        for field in required_fields:
+            if field not in request.data:
+                return Response(
+                    {"error": f"{field} is required"},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        file_id = request.data.get("file_id")
+        filename = request.data.get("filename")
+        table_name = request.data.get("table_name")
+        file_size = request.data.get("file_size")
+        file_type = request.data.get("file_type")
+        temp_path = request.data.get("temp_path")
+
+        try:
+            # Create or update FileDetails record
+            file_details, created = FileDetails.objects.get_or_create(
+                file_id=file_id,
+                defaults={
+                    'filename': filename,
+                    'table_name': table_name,
+                    'file_size': file_size,
+                    'file_type': file_type,
+                    'temp_path': temp_path,
+                    'user': user,
+                    'status': 'stored'
+                }
+            )
+
+            if not created:
+                # Update existing record
+                file_details.filename = filename
+                file_details.table_name = table_name
+                file_details.file_size = file_size
+                file_details.file_type = file_type
+                file_details.temp_path = temp_path
+                file_details.status = 'stored'
+                file_details.save()
+
+            print(f"✅ FILE DETAILS {'CREATED' if created else 'UPDATED'} - File ID: {file_id}")
+
+            return Response(
+                {
+                    "message": f"File details {'stored' if created else 'updated'} successfully",
+                    "file_id": file_id,
+                    "file_details_id": file_details.id,
+                    "status": "FILE_DETAILS_STORED"
+                },
+                status=status.HTTP_201_CREATED,
+            )
+
+        except Exception as e:
+            return Response(
+                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class TriggerProcessingWebhookAPIView(APIView):
+    """
+    POST /api/webhook/trigger-processing/
+
+    Takes file details from store-file-details endpoint
+    and passes to Celery for background processing.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_description="Trigger background processing for stored file details",
+        request_body=openapi.Schema(
+            type=openapi.TYPE_OBJECT,
+            required=["file_id"],
+            properties={
+                "file_id": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="File ID from store-file-details response"
+                ),
+            },
+        ),
+    )
+    def post(self, request):
+        print(f"🚀 TRIGGER-PROCESSING WEBHOOK CALLED: {request.method} {request.path}")
+        print(f"📤 REQUEST DATA: {request.data}")
+        print(f"👤 USER: {request.user.username}")
+
+        user = request.user
+        if not validate_permissions(user, "upload"):
+            return Response(
+                {"error": "Access denied by ABAC policy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        file_id = request.data.get("file_id")
+        if not file_id:
+            return Response(
+                {"error": "file_id is required"}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # Get FileDetails by file_id
+            file_details = FileDetails.objects.get(file_id=file_id, user=user)
+            if file_details.user != user:
+                return Response(
+                    {"error": "Access denied. File not owned by user."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            # Update file details status to processing
+            file_details.status = 'processing'
+            file_details.save()
+
+            # Trigger Celery Task: process_temp_db_task with file details
+            from app.tasks import process_temp_db_task
+            task = process_temp_db_task.delay(file_id)
+
+            print(f"✅ PROCESSING TASK STARTED - Task ID: {task.id} for File ID: {file_id}")
+
+            return Response(
+                {
+                    "message": "Background processing started",
+                    "file_id": file_id,
+                    "task_id": task.id,
+                    "status": "PROCESSING_STARTED"
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        except FileDetails.DoesNotExist:
+            return Response(
+                {"error": "File details not found"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except Exception as e:
+            return Response(
+                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
 class PromoteToMainWebhookAPIView(APIView):
     """
     POST /webhook/promote-to-main/
 
     Triggers MAIN DB promotion for processed TEMP data.
-    Accepts file_id and validates status is TEMP_COMPLETED.
+    Accepts file_id and validates status is metadata_stored and user has upload permission.
     """
 
     permission_classes = [IsAuthenticated]
@@ -1006,7 +1347,7 @@ class PromoteToMainWebhookAPIView(APIView):
 
         try:
             # Get WebhookLog by file_id and check status
-            webhook_log = WebhookLog.objects.get(file_id=file_id, status='temp_completed')
+            webhook_log = WebhookLog.objects.get(file_id=file_id, status='metadata_stored')
             if webhook_log.user != user:
                 return Response(
                     {"error": "Access denied. File not owned by user."},
