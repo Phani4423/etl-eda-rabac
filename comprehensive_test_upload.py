@@ -30,6 +30,25 @@ if created:
 
 upload_token, _ = Token.objects.get_or_create(user=upload_user)
 
+# Create or update policy for upload user with upload permissions
+from app.models import Policy
+upload_policy, created = Policy.objects.get_or_create(
+    user=upload_user,
+    defaults={
+        'can_upload': True,
+        'can_read': True,
+        'can_delete': False,
+        'can_read_all_files': False,
+        'can_add_user': False,
+        'can_delete_user': False,
+        'can_set_permissions': False,
+    }
+)
+if not created:
+    upload_policy.can_upload = True
+    upload_policy.can_read = True
+    upload_policy.save()
+
 # User without upload permissions
 no_upload_user, created = User.objects.get_or_create(
     username='testuser_no_upload',

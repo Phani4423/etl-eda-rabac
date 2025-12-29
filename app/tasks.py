@@ -141,7 +141,7 @@ def process_temp_db_task(self, file_id):
         if os.path.exists(webhook.file_path):
             os.remove(webhook.file_path)
 
-        # Automatically trigger Store Metadata endpoint via HTTP request
+        # Automatically trigger Fetch Temp Data endpoint via HTTP request
         import requests
         from django.conf import settings
         from rest_framework.authtoken.models import Token
@@ -158,30 +158,29 @@ def process_temp_db_task(self, file_id):
             'Content-Type': 'application/json'
         }
 
-        # Make HTTP request to store-metadata endpoint
+        # Make HTTP request to fetch-temp-data endpoint
         base_url = getattr(settings, 'BASE_URL', 'http://127.0.0.1:8000')
         #base_url = getattr(settings, 'BASE_URL', 'https://abcd-1234.ngrok-free.app')
-        store_metadata_url = f'{base_url}/api/store-metadata/'
+        fetch_temp_data_url = f'{base_url}/api/fetch-temp-data/'
 
-        print(f"🔗 TASK TRIGGERING STORE-METADATA ENDPOINT: {store_metadata_url}")
+        print(f"🔗 TASK TRIGGERING FETCH-TEMP-DATA ENDPOINT: {fetch_temp_data_url}")
         print(f"📤 REQUEST DATA: {{'file_id': '{file_id}'}}")
         print(f"🔑 HEADERS: Authorization: Token {token.key[:10]}...")
 
         try:
-            response = requests.post(store_metadata_url, json={'file_id': file_id}, headers=headers, timeout=10)
-            print(f"📥 STORE-METADATA RESPONSE STATUS: {response.status_code}")
-            print(f"📥 STORE-METADATA RESPONSE BODY: {response.text}")
+            response = requests.post(fetch_temp_data_url, json={'file_id': file_id}, headers=headers, timeout=10)
+            print(f"📥 FETCH-TEMP-DATA RESPONSE STATUS: {response.status_code}")
+            print(f"📥 FETCH-TEMP-DATA RESPONSE BODY: {response.text}")
 
-            if response.status_code == 202:
-                store_data = response.json()
-                store_task_id = store_data.get('task_id')
-                print(f"✅ STORE-METADATA ENDPOINT TRIGGERED SUCCESSFULLY - Task ID: {store_task_id}")
+            if response.status_code == 200:
+                fetch_data = response.json()
+                print(f"✅ FETCH-TEMP-DATA ENDPOINT TRIGGERED SUCCESSFULLY")
             else:
-                print(f"❌ Failed to trigger store-metadata: {response.status_code} {response.text}")
-                raise Exception(f"Failed to trigger store-metadata: {response.text}")
+                print(f"❌ Failed to trigger fetch-temp-data: {response.status_code} {response.text}")
+                raise Exception(f"Failed to trigger fetch-temp-data: {response.text}")
         except requests.exceptions.RequestException as e:
             print(f"❌ Request failed: {e}")
-            raise Exception(f"Failed to trigger store-metadata: {e}")
+            raise Exception(f"Failed to trigger fetch-temp-data: {e}")
 
         return {
             "status": "success",

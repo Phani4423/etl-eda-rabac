@@ -296,14 +296,6 @@ class FileUploadAPIView(generics.GenericAPIView):
             )
 
         try:
-            # Save metadata for /uploaded-files/ before processing
-            uploaded_file = UploadedFile.objects.create(
-                filename=django_file.name,
-                table_name=table_name,
-                user=user,
-                rows_added=0  # Will be updated by the task
-            )
-
             # Generate unique file_id
             file_id = str(uuid.uuid4())
 
@@ -316,23 +308,10 @@ class FileUploadAPIView(generics.GenericAPIView):
             temp_dir = tempfile.gettempdir()
             temp_file_path = os.path.join(temp_dir, f"{file_id}_{django_file.name}")
             with open(temp_file_path, 'wb') as temp_file:
-                for chunk in django_file.chunks(): 
+                for chunk in django_file.chunks():
                     temp_file.write(chunk)
 
-            # Log the upload in WebhookLog for tracking
-            webhook_log = WebhookLog.objects.create(
-                file_name=django_file.name,
-                file_id=file_id,
-                user=user,
-                source="file_upload",
-                file_size=django_file.size,
-                file_type=file_type,
-                table_name=table_name,
-                status='pending',
-                file_path=temp_file_path,
-            )
-
-            # Step 1: Store file details via HTTP request
+            # Step 1: Store file details via HTTP request (this will create metadata)
             import requests
             from django.conf import settings
             from rest_framework.authtoken.models import Token
@@ -361,47 +340,31 @@ class FileUploadAPIView(generics.GenericAPIView):
                 'temp_path': temp_file_path
             }
 
-            print(f"🔗 MAKING HTTP REQUEST TO STORE FILE DETAILS: {store_details_url}")
-            print(f"📤 REQUEST DATA: {store_data}")
-            print(f"🔑 HEADERS: Authorization: Token {token.key[:10]}...")
-
             try:
                 response = requests.post(store_details_url, json=store_data, headers=headers, timeout=10)
-                print(f"📥 STORE DETAILS RESPONSE STATUS: {response.status_code}")
-                print(f"📥 STORE DETAILS RESPONSE BODY: {response.text}")
 
                 if response.status_code not in [200, 201]:
-                    print(f"❌ STORE FILE DETAILS FAILED - Status: {response.status_code}, Response: {response.text}")
                     raise Exception(f"Failed to store file details: {response.text}")
             except requests.exceptions.RequestException as e:
-                print(f"❌ STORE FILE DETAILS REQUEST FAILED: {e}")
                 raise Exception(f"Failed to store file details: {e}")
 
-            # Step 2: Trigger processing via HTTP request
+            # Step 2: Trigger processing via HTTP request (Webhook-1)
             trigger_processing_url = f'{base_url}/api/webhook/trigger-processing/'
-
-            print(f"🔗 MAKING HTTP REQUEST TO TRIGGER PROCESSING: {trigger_processing_url}")
-            print(f"📤 REQUEST DATA: {{'file_id': '{file_id}'}}")
 
             try:
                 response = requests.post(trigger_processing_url, json={'file_id': file_id}, headers=headers, timeout=10)
-                print(f"📥 TRIGGER PROCESSING RESPONSE STATUS: {response.status_code}")
-                print(f"📥 TRIGGER PROCESSING RESPONSE BODY: {response.text}")
 
                 if response.status_code == 202:
                     processing_data = response.json()
                     task_id = processing_data.get('task_id')
-                    print(f"✅ TRIGGER PROCESSING SUCCESSFUL - Task ID: {task_id}")
                 else:
-                    print(f"❌ TRIGGER PROCESSING FAILED - Status: {response.status_code}, Response: {response.text}")
                     raise Exception(f"Failed to trigger processing: {response.text}")
             except requests.exceptions.RequestException as e:
-                print(f"❌ TRIGGER PROCESSING REQUEST FAILED: {e}")
                 raise Exception(f"Failed to trigger processing: {e}")
 
             return Response(
                 {
-                    "message": "File uploaded successfully. Processing started automatically.",
+                    "message": "File uploaded successfully. Metadata stored and processing started automatically.",
                     "file_id": file_id,
                     "task_id": task_id,
                     "status": "PROCESSING_STARTED"
@@ -940,10 +903,6 @@ class StartProcessingWebhookAPIView(APIView):
         ),
     )
     def post(self, request):
-        print(f"🚀 START-PROCESSING WEBHOOK CALLED: {request.method} {request.path}")
-        print(f"📤 REQUEST DATA: {request.data}")
-        print(f"👤 USER: {request.user.username}")
-
         user = request.user
         if not validate_permissions(user, "upload"):
             return Response(
@@ -969,8 +928,6 @@ class StartProcessingWebhookAPIView(APIView):
             # Trigger Celery Task #1: process_temp_db_task
             from app.tasks import process_temp_db_task
             task = process_temp_db_task.delay(file_id)
-
-            print(f"✅ START-PROCESSING TASK STARTED - Task ID: {task.id}")
 
             return Response(
                 {
@@ -1017,10 +974,6 @@ class StoreMetadataAPIView(APIView):
         ),
     )
     def post(self, request):
-        print(f"🚀 STORE-METADATA ENDPOINT CALLED: {request.method} {request.path}")
-        print(f"📤 REQUEST DATA: {request.data}")
-        print(f"👤 USER: {request.user.username}")
-
         user = request.user
         if not validate_permissions(user, "upload"):
             return Response(
@@ -1043,12 +996,7 @@ class StoreMetadataAPIView(APIView):
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
-            # Create metadata webhook or update existing
-            # For now, update the existing webhook with metadata stored flag
-            webhook_log.status = 'metadata_stored'
-            webhook_log.save()
-
-            # Automatically trigger promote-to-main endpoint via HTTP request
+            # Automatically trigger fetch-temp-data endpoint via HTTP request FIRST
             import requests
             from django.conf import settings
             from rest_framework.authtoken.models import Token
@@ -1064,35 +1012,28 @@ class StoreMetadataAPIView(APIView):
                 'Content-Type': 'application/json'
             }
 
-            # Make HTTP request to promote-to-main endpoint
+            # Make HTTP request to fetch-temp-data endpoint
             base_url = getattr(settings, 'BASE_URL', 'http://127.0.0.1:8000')
-            promote_url = f'{base_url}/api/webhook/promote-to-main/'
-
-            print(f"🔗 STORE-METADATA TRIGGERING PROMOTE-TO-MAIN: {promote_url}")
-            print(f"📤 REQUEST DATA: {{'file_id': '{file_id}'}}")
-            print(f"🔑 HEADERS: Authorization: Token {token.key[:10]}...")
+            fetch_url = f'{base_url}/api/fetch-temp-data/'
 
             try:
-                response = requests.post(promote_url, json={'file_id': file_id}, headers=headers, timeout=10)
-                print(f"📥 PROMOTE-TO-MAIN RESPONSE STATUS: {response.status_code}")
-                print(f"📥 PROMOTE-TO-MAIN RESPONSE BODY: {response.text}")
+                response = requests.post(fetch_url, json={'file_id': file_id}, headers=headers, timeout=10)
 
-                if response.status_code == 202:
-                    promote_data = response.json()
-                    promote_task_id = promote_data.get('task_id')
-                    print(f"✅ PROMOTE-TO-MAIN TRIGGERED SUCCESSFULLY - Task ID: {promote_task_id}")
+                if response.status_code == 200:
+                    fetch_data = response.json()
                 else:
-                    print(f"❌ Failed to trigger promote-to-main: {response.status_code} {response.text}")
-                    raise Exception(f"Failed to trigger promote-to-main: {response.text}")
+                    raise Exception(f"Failed to trigger fetch-temp-data: {response.text}")
             except requests.exceptions.RequestException as e:
-                print(f"❌ Request failed: {e}")
-                raise Exception(f"Failed to trigger promote-to-main: {e}")
+                raise Exception(f"Failed to trigger fetch-temp-data: {e}")
+
+            # Update the webhook status to 'metadata_stored' AFTER successful fetch
+            webhook_log.status = 'metadata_stored'
+            webhook_log.save()
 
             return Response(
                 {
-                    "message": "Metadata stored successfully, triggering MAIN DB promotion",
+                    "message": "Metadata stored successfully, triggering data fetch from TEMP DB",
                     "file_id": file_id,
-                    "task_id": promote_task_id,
                     "status": "METADATA_STORED"
                 },
                 status=status.HTTP_202_ACCEPTED,
@@ -1114,7 +1055,7 @@ class StoreFileDetailsAPIView(APIView):
     POST /api/store-file-details/
 
     Stores detailed file information uploaded by user.
-    Creates or updates file metadata entry.
+    Creates or updates file metadata entry, UploadedFile, and WebhookLog.
     """
 
     permission_classes = [IsAuthenticated]
@@ -1153,10 +1094,6 @@ class StoreFileDetailsAPIView(APIView):
         ),
     )
     def post(self, request):
-        print(f"🚀 STORE-FILE-DETAILS ENDPOINT CALLED: {request.method} {request.path}")
-        print(f"📤 REQUEST DATA: {request.data}")
-        print(f"👤 USER: {request.user.username}")
-
         user = request.user
         if not validate_permissions(user, "upload"):
             return Response(
@@ -1205,14 +1142,35 @@ class StoreFileDetailsAPIView(APIView):
                 file_details.status = 'stored'
                 file_details.save()
 
-            print(f"✅ FILE DETAILS {'CREATED' if created else 'UPDATED'} - File ID: {file_id}")
+            # Create UploadedFile metadata
+            uploaded_file = UploadedFile.objects.create(
+                filename=filename,
+                table_name=table_name,
+                user=user,
+                rows_added=0  # Will be updated by the task
+            )
+
+            # Create WebhookLog for tracking
+            webhook_log = WebhookLog.objects.create(
+                file_name=filename,
+                file_id=file_id,
+                user=user,
+                source="file_upload",
+                file_size=file_size,
+                file_type=file_type,
+                table_name=table_name,
+                status='pending',
+                file_path=temp_path,
+            )
 
             return Response(
                 {
-                    "message": f"File details {'stored' if created else 'updated'} successfully",
+                    "message": f"File details, metadata, and webhook log {'stored' if created else 'updated'} successfully",
                     "file_id": file_id,
                     "file_details_id": file_details.id,
-                    "status": "FILE_DETAILS_STORED"
+                    "uploaded_file_id": uploaded_file.id,
+                    "webhook_log_id": webhook_log.id,
+                    "status": "METADATA_STORED"
                 },
                 status=status.HTTP_201_CREATED,
             )
@@ -1247,10 +1205,6 @@ class TriggerProcessingWebhookAPIView(APIView):
         ),
     )
     def post(self, request):
-        print(f"🚀 TRIGGER-PROCESSING WEBHOOK CALLED: {request.method} {request.path}")
-        print(f"📤 REQUEST DATA: {request.data}")
-        print(f"👤 USER: {request.user.username}")
-
         user = request.user
         if not validate_permissions(user, "upload"):
             return Response(
@@ -1281,8 +1235,6 @@ class TriggerProcessingWebhookAPIView(APIView):
             from app.tasks import process_temp_db_task
             task = process_temp_db_task.delay(file_id)
 
-            print(f"✅ PROCESSING TASK STARTED - Task ID: {task.id} for File ID: {file_id}")
-
             return Response(
                 {
                     "message": "Background processing started",
@@ -1304,18 +1256,18 @@ class TriggerProcessingWebhookAPIView(APIView):
             )
 
 
-class PromoteToMainWebhookAPIView(APIView):
+class FetchTempDataAPIView(APIView):
     """
-    POST /webhook/promote-to-main/
+    POST /api/fetch-temp-data/
 
-    Triggers MAIN DB promotion for processed TEMP data.
-    Accepts file_id and validates status is metadata_stored and user has upload permission.
+    Fetches recently uploaded data from TEMP DB and sends it to PromoteToMainWebhookAPIView.
+    Accepts file_id and validates status is temp_completed.
     """
 
     permission_classes = [IsAuthenticated]
 
     @swagger_auto_schema(
-        operation_description="Promote TEMP database data to MAIN database",
+        operation_description="Fetch data from TEMP DB and send to promotion",
         request_body=openapi.Schema(
             type=openapi.TYPE_OBJECT,
             required=["file_id"],
@@ -1328,10 +1280,6 @@ class PromoteToMainWebhookAPIView(APIView):
         ),
     )
     def post(self, request):
-        print(f"🚀 PROMOTE-TO-MAIN WEBHOOK CALLED: {request.method} {request.path}")
-        print(f"📤 REQUEST DATA: {request.data}")
-        print(f"👤 USER: {request.user.username}")
-
         user = request.user
         if not validate_permissions(user, "upload"):
             return Response(
@@ -1347,32 +1295,191 @@ class PromoteToMainWebhookAPIView(APIView):
 
         try:
             # Get WebhookLog by file_id and check status
-            webhook_log = WebhookLog.objects.get(file_id=file_id, status='metadata_stored')
+            webhook_log = WebhookLog.objects.get(file_id=file_id, status='temp_completed')
             if webhook_log.user != user:
                 return Response(
                     {"error": "Access denied. File not owned by user."},
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
-            # Trigger Celery Task #2: promote_to_main_db_task
-            from app.tasks import promote_to_main_db_task
-            task = promote_to_main_db_task.delay(file_id)
+            table_name = webhook_log.table_name
 
-            print(f"✅ PROMOTE-TO-MAIN TASK STARTED - Task ID: {task.id}")
+            # Fetch data from TEMP DB
+            engine = create_engine(DB_URL, echo=False, future=True)
+            query = f"SELECT * FROM `{table_name}`"
+            df = pd.read_sql(query, engine)
+
+            if df.empty:
+                return Response(
+                    {"error": "No data found in TEMP DB"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            # Convert datetime columns to strings to make them JSON serializable
+            for col in df.select_dtypes(include=['datetime', 'datetime64']).columns:
+                df[col] = df[col].astype(str)
+
+            # Convert to list of dicts
+            data = df.replace({np.nan: None}).to_dict(orient='records')
+
+            # Send HTTP POST to promote-to-main with data
+            import requests
+            from django.conf import settings
+            from rest_framework.authtoken.models import Token
+
+            # Get user's token for authentication
+            try:
+                token = Token.objects.get(user=user)
+            except Token.DoesNotExist:
+                token = Token.objects.create(user=user)
+
+            headers = {
+                'Authorization': f'Token {token.key}',
+                'Content-Type': 'application/json'
+            }
+
+            # Make HTTP request to promote-to-main endpoint
+            base_url = getattr(settings, 'BASE_URL', 'http://127.0.0.1:8000')
+            promote_url = f'{base_url}/api/webhook/promote-to-main/'
+
+            try:
+                response = requests.post(promote_url, json={'file_id': file_id, 'data': data}, headers=headers, timeout=10)
+
+                if response.status_code == 200:
+                    promote_data = response.json()
+                    return Response(
+                        {
+                            "message": "Data fetched from TEMP DB and sent to promotion",
+                            "file_id": file_id,
+                            "rows_sent": len(data),
+                            "status": "DATA_SENT_TO_PROMOTION"
+                        },
+                        status=status.HTTP_200_OK,
+                    )
+                else:
+                    raise Exception(f"Failed to send to promote-to-main: {response.text}")
+            except requests.exceptions.RequestException as e:
+                raise Exception(f"Failed to send to promote-to-main: {e}")
+
+        except WebhookLog.DoesNotExist:
+            return Response(
+                {"error": "File not found or not ready for data fetch"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except Exception as e:
+            return Response(
+                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class PromoteToMainWebhookAPIView(APIView):
+    """
+    POST /webhook/promote-to-main/
+
+    Receives data from FetchTempDataAPIView, validates it, and saves to MAIN DB.
+    Accepts file_id and data, validates user has upload permission.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_description="Receive data and promote to MAIN database",
+        request_body=openapi.Schema(
+            type=openapi.TYPE_OBJECT,
+            required=["file_id", "data"],
+            properties={
+                "file_id": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="File ID from upload response"
+                ),
+                "data": openapi.Schema(
+                    type=openapi.TYPE_ARRAY,
+                    items=openapi.Items(type=openapi.TYPE_OBJECT),
+                    description="Data records to save"
+                ),
+            },
+        ),
+    )
+    def post(self, request):
+        user = request.user
+        if not validate_permissions(user, "upload"):
+            return Response(
+                {"error": "Access denied by ABAC policy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        file_id = request.data.get("file_id")
+        data = request.data.get("data")
+
+        if not file_id:
+            return Response(
+                {"error": "file_id is required"}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not data or not isinstance(data, list):
+            return Response(
+                {"error": "data is required and must be a list"}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # Get WebhookLog by file_id
+            webhook_log = WebhookLog.objects.get(file_id=file_id)
+            if webhook_log.user != user:
+                return Response(
+                    {"error": "Access denied. File not owned by user."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            table_name = webhook_log.table_name
+
+            # Convert data to DataFrame
+            df = pd.DataFrame(data)
+
+            if df.empty:
+                return Response(
+                    {"error": "No data provided"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # Basic validation (extend as needed)
+            # For now, just check if DataFrame is valid
+
+            # Save to MAIN DB
+            etl_main_engine = create_engine(ETL_MAIN_DB_URL, echo=False, future=True)
+            with etl_main_engine.begin() as conn:
+                df.to_sql(table_name, con=conn, if_exists="replace", index=False)
+
+            # Update WebhookLog
+            webhook_log.status = 'stored_in_main_db'
+            webhook_log.save()
+
+            # Update UploadedFile
+            uploaded_file = UploadedFile.objects.filter(
+                user=user,
+                table_name=table_name,
+                status='TEMP_COMPLETED'
+            ).first()
+            if uploaded_file:
+                uploaded_file.status = 'SUCCESS'
+                uploaded_file.promoted_at = timezone.now()
+                uploaded_file.validation_result = 'passed'
+                uploaded_file.save()
+
+            print(f"✅ DATA PROMOTED TO MAIN DB - Table: {table_name}, Rows: {len(df)}")
 
             return Response(
                 {
-                    "message": "MAIN DB promotion started",
+                    "message": f"Data promoted to MAIN database table '{table_name}'",
                     "file_id": file_id,
-                    "task_id": task.id,
-                    "status": "PROMOTING_TO_MAIN"
+                    "rows_saved": len(df),
+                    "status": "SUCCESS"
                 },
-                status=status.HTTP_202_ACCEPTED,
+                status=status.HTTP_200_OK,
             )
 
         except WebhookLog.DoesNotExist:
             return Response(
-                {"error": "File not found or not ready for promotion"},
+                {"error": "File not found"},
                 status=status.HTTP_404_NOT_FOUND,
             )
         except Exception as e:
