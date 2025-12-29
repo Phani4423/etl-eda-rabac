@@ -53,7 +53,7 @@ urlpatterns = [
     path('admin/', admin.site.urls),
 
     # Your app URLs
-    path('', include('app.urls')),
+    path('api/', include('app.urls')),
 
     # Swagger UI
     re_path(r'^swagger(?P<format>\.json|\.yaml)$',

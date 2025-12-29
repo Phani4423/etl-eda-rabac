@@ -1,25 +1,30 @@
-# Implementation Plan for Intermediate Webhook for Staging Data
+# Automate Webhook Calls for File Processing
 
-## Completed Tasks
-- [x] Update WebhookLog Model: Added 'database', 'row_count', and 'metadata' fields
-- [x] Update STATUS_CHOICES and STAGE_CHOICES: Added new statuses and stages
-- [x] Modify process_upload_task: Create staging webhook after storing data in new_etl_db
-- [x] Modify fetch_random_users_task: Create staging webhook after storing data
-- [x] Update validate_and_promote_task: Accept staging_webhook_id, use webhook metadata for validation
-- [x] Update promote_to_main_db_task: Accept staging_webhook_id, use webhook metadata for promotion
+## Objective
+Automate the file processing workflow by removing manual "next_steps" and triggering start_processing and promote_to_main automatically after file upload. Make these calls visible in ngrok by using HTTP requests.
 
-## Remaining Tasks
-- [x] Create and run migration for new fields in WebhookLog model
-- [x] Test the updated pipeline to ensure it works correctly
-- [x] Ensure backward compatibility with existing code
-- [x] Update any documentation if needed
+## Tasks
+- [x] Modify FileUploadAPIView to automatically trigger start_processing after file upload
+- [x] Update process_temp_db_task to use HTTP request for promote_to_main instead of direct task call
+- [x] Update response message in FileUploadAPIView to indicate automatic processing
+- [x] Add BASE_URL setting for webhook calls
+- [x] Test the automated workflow
 
-## Status Flow
-- pending → staging_completed (after data stored in new_etl_db) → validated (after validation passes) → stored_in_main_db (after promotion to main DB)
-- Failure paths: failed_parsing, failed_validation, promotion_failed, permission_denied
+## Files to Edit
+- app/views.py: FileUploadAPIView.post()
+- app/tasks.py: process_temp_db_task()
+- data/settings.py: Added BASE_URL setting
 
-## Key Changes Made
-- WebhookLog now includes database name, row count, and metadata
-- Tasks now create and use staging webhooks instead of validation webhooks
-- Validation and promotion tasks read from webhook metadata instead of hardcoded values
-- ABAC permissions enforced in all tasks
+## Followup
+- Ensure ngrok captures the HTTP requests
+- Verify task chaining works properly
+- Test by uploading a file and checking if both tasks execute automatically
+
+## Testing Instructions
+1. Start Django server: `python manage.py runserver 8000`
+2. Start Celery worker: `celery -A data worker --loglevel=info`
+3. Start ngrok: `ngrok http 8000` (if using ngrok)
+4. Upload a file via POST to /api/file-upload/
+5. Check that processing starts automatically without manual webhook calls
+6. Verify webhook logs show automatic execution
+7. Check ngrok dashboard for HTTP requests to /api/webhook/promote-to-main/

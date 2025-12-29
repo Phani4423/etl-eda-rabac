@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 """
 
+import os
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -204,4 +205,8 @@ CORS_ALLOW_METHODS = [
 
 # For ngrok HTTPS forwarding
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# Base URL for webhook calls (use ngrok URL in production)
+# Can be overridden with environment variable for different projects/environments
+BASE_URL = os.environ.get('BASE_URL', 'http://127.0.0.1:8000')
 

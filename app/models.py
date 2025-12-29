@@ -90,12 +90,21 @@ class Policy(models.Model):
 
 # UploadedFile model for tracking user uploads
 class UploadedFile(models.Model):
+    STATUS_CHOICES = [
+        ('PENDING', 'Pending'),
+        ('TEMP_COMPLETED', 'Temp Completed'),
+        ('SUCCESS', 'Success'),
+    ]
+
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     filename = models.CharField(max_length=255)
     uploaded_at = models.DateTimeField(auto_now_add=True)
     table_name = models.CharField(max_length=255, blank=True, null=True)
     rows_added = models.IntegerField(default=0)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
     validation_result = models.CharField(max_length=50, blank=True, null=True)  # 'passed', 'failed', etc.
+    completed_at = models.DateTimeField(blank=True, null=True)  # When TEMP_COMPLETED
+    promoted_at = models.DateTimeField(blank=True, null=True)  # When promoted to MAIN
     # Add more fields as needed (e.g., file_format, status, etc.)
 
     def __str__(self):

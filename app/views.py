@@ -318,8 +318,8 @@ class FileUploadAPIView(generics.GenericAPIView):
                 for chunk in django_file.chunks(): 
                     temp_file.write(chunk)
 
-            # Save to WebhookLog with status='pending' and file_path
-            webhook = WebhookLog.objects.create(
+            # Log the upload in WebhookLog for tracking
+            webhook_log = WebhookLog.objects.create(
                 file_name=django_file.name,
                 file_id=file_id,
                 user=user,
@@ -331,17 +331,54 @@ class FileUploadAPIView(generics.GenericAPIView):
                 file_path=temp_file_path,
             )
 
-            # Trigger the Celery task to process the webhook
-            from app.tasks import process_webhook_task
-            task = process_webhook_task.delay(webhook.id)
+            # Automatically trigger start_processing via HTTP request (visible in ngrok)
+            import requests
+            from django.conf import settings
+            from rest_framework.authtoken.models import Token
+
+            # Get user's token for authentication
+            try:
+                token = Token.objects.get(user=user)
+            except Token.DoesNotExist:
+                # If no token, create one
+                token = Token.objects.create(user=user)
+
+            headers = {
+                'Authorization': f'Token {token.key}',
+                'Content-Type': 'application/json'
+            }
+
+            # Make HTTP request to start-processing endpoint
+            # Assuming ngrok is tunneling localhost:8000
+            base_url = getattr(settings, 'BASE_URL', 'https://unsectarian-moralless-merissa.ngrok-free.dev')
+            start_processing_url = f'{base_url}/api/webhook/start-processing/'
+
+            print(f"🔗 MAKING HTTP REQUEST TO: {start_processing_url}")
+            print(f"📤 REQUEST DATA: {{'file_id': '{file_id}'}}")
+            print(f"🔑 HEADERS: Authorization: Token {token.key[:10]}...")
+
+            response = requests.post(start_processing_url, json={'file_id': file_id}, headers=headers)
+
+            print(f"📥 RESPONSE STATUS: {response.status_code}")
+            print(f"📥 RESPONSE BODY: {response.text}")
+
+            if response.status_code == 202:
+                start_data = response.json()
+                task_id = start_data.get('task_id')
+                print(f"✅ START PROCESSING SUCCESSFUL - Task ID: {task_id}")
+            else:
+                print(f"❌ START PROCESSING FAILED - Status: {response.status_code}, Response: {response.text}")
+                return Response(
+                    {"error": f"Failed to start processing: {response.text}"},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                )
 
             return Response(
                 {
-                    "message": "File uploaded and processing pipeline started",
+                    "message": "File uploaded successfully. Processing started automatically.",
                     "file_id": file_id,
-                    "task_id": task.id,
-                    "table": table_name,
-                    "pipeline": ["upload", "validation", "main_db_storage"]
+                    "task_id": task_id,
+                    "status": "PROCESSING_STARTED"
                 },
                 status=status.HTTP_202_ACCEPTED,
             )
@@ -847,6 +884,160 @@ class APIEndpointsAPIView(APIView):
             "total_endpoints": len(endpoints),
             "endpoints": endpoints
         })
+
+
+class StartProcessingWebhookAPIView(APIView):
+    """
+    POST /webhook/start-processing/
+
+    Triggers TEMP DB processing for uploaded file.
+    Accepts file_id and validates status is PENDING.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_description="Start processing uploaded file into TEMP database",
+        request_body=openapi.Schema(
+            type=openapi.TYPE_OBJECT,
+            required=["file_id"],
+            properties={
+                "file_id": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="File ID from upload response"
+                ),
+            },
+        ),
+    )
+    def post(self, request):
+        print(f"🚀 START-PROCESSING WEBHOOK CALLED: {request.method} {request.path}")
+        print(f"📤 REQUEST DATA: {request.data}")
+        print(f"👤 USER: {request.user.username}")
+
+        user = request.user
+        if not validate_permissions(user, "upload"):
+            return Response(
+                {"error": "Access denied by ABAC policy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        file_id = request.data.get("file_id")
+        if not file_id:
+            return Response(
+                {"error": "file_id is required"}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # Get WebhookLog by file_id
+            webhook_log = WebhookLog.objects.get(file_id=file_id, status='pending')
+            if webhook_log.user != user:
+                return Response(
+                    {"error": "Access denied. File not owned by user."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            # Trigger Celery Task #1: process_temp_db_task
+            from app.tasks import process_temp_db_task
+            task = process_temp_db_task.delay(file_id)
+
+            print(f"✅ START-PROCESSING TASK STARTED - Task ID: {task.id}")
+
+            return Response(
+                {
+                    "message": "TEMP DB processing started",
+                    "file_id": file_id,
+                    "task_id": task.id,
+                    "status": "PROCESSING_TEMP"
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        except WebhookLog.DoesNotExist:
+            return Response(
+                {"error": "File not found or already processed"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except Exception as e:
+            return Response(
+                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+
+class PromoteToMainWebhookAPIView(APIView):
+    """
+    POST /webhook/promote-to-main/
+
+    Triggers MAIN DB promotion for processed TEMP data.
+    Accepts file_id and validates status is TEMP_COMPLETED.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_description="Promote TEMP database data to MAIN database",
+        request_body=openapi.Schema(
+            type=openapi.TYPE_OBJECT,
+            required=["file_id"],
+            properties={
+                "file_id": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="File ID from upload response"
+                ),
+            },
+        ),
+    )
+    def post(self, request):
+        print(f"🚀 PROMOTE-TO-MAIN WEBHOOK CALLED: {request.method} {request.path}")
+        print(f"📤 REQUEST DATA: {request.data}")
+        print(f"👤 USER: {request.user.username}")
+
+        user = request.user
+        if not validate_permissions(user, "upload"):
+            return Response(
+                {"error": "Access denied by ABAC policy."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        file_id = request.data.get("file_id")
+        if not file_id:
+            return Response(
+                {"error": "file_id is required"}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # Get WebhookLog by file_id and check status
+            webhook_log = WebhookLog.objects.get(file_id=file_id, status='temp_completed')
+            if webhook_log.user != user:
+                return Response(
+                    {"error": "Access denied. File not owned by user."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            # Trigger Celery Task #2: promote_to_main_db_task
+            from app.tasks import promote_to_main_db_task
+            task = promote_to_main_db_task.delay(file_id)
+
+            print(f"✅ PROMOTE-TO-MAIN TASK STARTED - Task ID: {task.id}")
+
+            return Response(
+                {
+                    "message": "MAIN DB promotion started",
+                    "file_id": file_id,
+                    "task_id": task.id,
+                    "status": "PROMOTING_TO_MAIN"
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
+        except WebhookLog.DoesNotExist:
+            return Response(
+                {"error": "File not found or not ready for promotion"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except Exception as e:
+            return Response(
+                {"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
 
 class UserPermissionsAPIView(APIView):

@@ -1,5 +1,11 @@
 from django.urls import path
-from .views import FileUploadAPIView, FetchRandomUsersAPIView, TaskStatusAPIView, RegisterAPIView, LoginAPIView, MeAPIView, UserFeaturesAPIView, UploadedFileListAPIView, DatabaseRecordsAPIView, UserManagementAPIView, UserPermissionsAPIView, WebhookAPIView # Import UserManagementAPIView and UserPermissionsAPIView
+from .views import (
+    FileUploadAPIView, FetchRandomUsersAPIView, TaskStatusAPIView,
+    RegisterAPIView, LoginAPIView, MeAPIView, UserFeaturesAPIView,
+    UploadedFileListAPIView, DatabaseRecordsAPIView, UserManagementAPIView,
+    UserPermissionsAPIView, WebhookAPIView, StartProcessingWebhookAPIView,
+    PromoteToMainWebhookAPIView
+)
 
 urlpatterns = [
     path("register/", RegisterAPIView.as_view(), name="register"),
@@ -10,9 +16,11 @@ urlpatterns = [
     path("me/", MeAPIView.as_view(), name="me"),
     path("my-features/", UserFeaturesAPIView.as_view(), name="my-features"),
     path("uploaded-files/", UploadedFileListAPIView.as_view(), name="uploaded-files"),
-    path("database-records/", DatabaseRecordsAPIView.as_view(), name="database-records"),  # New endpoint
-    path("user-management/", UserManagementAPIView.as_view(), name="user-management"),  # Manager user management actions
-    path("user-permissions/", UserPermissionsAPIView.as_view(), name="user-permissions"),  # New endpoint for user permissions
-    path("webhook/", WebhookAPIView.as_view(), name="webhook"),  # New webhook endpoint
-    path("webhook/<str:file_id>/", WebhookAPIView.as_view(), name="webhook-detail"),  # Single webhook retrieval
- ]
+    path("database-records/", DatabaseRecordsAPIView.as_view(), name="database-records"),
+    path("user-management/", UserManagementAPIView.as_view(), name="user-management"),
+    path("user-permissions/", UserPermissionsAPIView.as_view(), name="user-permissions"),
+    path("webhook/", WebhookAPIView.as_view(), name="webhook"),
+    path("webhook/start-processing/", StartProcessingWebhookAPIView.as_view(), name="start-processing"),
+    path("webhook/promote-to-main/", PromoteToMainWebhookAPIView.as_view(), name="promote-to-main"),
+    path("webhook/<str:file_id>/", WebhookAPIView.as_view(), name="webhook-detail"),
+]

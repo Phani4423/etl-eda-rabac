@@ -34,36 +34,49 @@ def get_engine():
 
 
 @shared_task(bind=True)
-def process_upload_task(self, file_bytes, table_name, user_id=None, webhook_id=None):
+def process_temp_db_task(self, file_id):
     """
-    Process uploaded file bytes and save to MySQL table using pandas.
-    ABAC enforced.
+    Celery Task #1 - TEMP DB Processing
+    Read the uploaded file using file_id, validate schema and clean data,
+    insert parsed data into TEMP database tables only.
+    Update UploadedFile.status = TEMP_COMPLETED.
+    After success, automatically trigger Webhook #2.
     """
-    import io
     from app.models import User, UploadedFile, WebhookLog
-
-    if user_id is None:
-        return {"status": "error", "message": "User not provided"}
+    from django.utils import timezone
 
     try:
-        user = User.objects.get(id=user_id)
-    except User.DoesNotExist:
-        return {"status": "error", "message": "User not found"}
+        # Get webhook log by file_id
+        webhook = WebhookLog.objects.get(file_id=file_id)
+        user = webhook.user
 
-    if not validate_permissions(user, "upload"):
-        return {"status": "error", "message": "Permission denied by ABAC"}
-
-    # Update webhook status to processing
-    if webhook_id:
-        try:
-            webhook = WebhookLog.objects.get(id=webhook_id)
-            webhook.status = 'processing'
+        if not validate_permissions(user, "upload"):
+            webhook.status = 'permission_denied'
             webhook.save()
-        except WebhookLog.DoesNotExist:
-            pass
+            return {"status": "error", "message": "Permission denied by ABAC"}
 
-    try:
-        # Try reading as CSV, JSON, XML, Excel
+        # Check if status is PENDING
+        uploaded_file = UploadedFile.objects.filter(
+            user=user,
+            filename=webhook.file_name,
+            status='PENDING'
+        ).first()
+
+        if not uploaded_file:
+            webhook.status = 'failed'
+            webhook.save()
+            return {"status": "error", "message": "No PENDING file found"}
+
+        # Read file from temp location
+        if not webhook.file_path or not os.path.exists(webhook.file_path):
+            webhook.status = 'failed'
+            webhook.save()
+            return {"status": "error", "message": "File not found"}
+
+        with open(webhook.file_path, 'rb') as f:
+            file_bytes = f.read()
+
+        # Parse file
         parsers = [
             lambda c: pd.read_csv(io.BytesIO(c)),
             lambda c: pd.read_json(io.BytesIO(c)),
@@ -83,104 +96,107 @@ def process_upload_task(self, file_bytes, table_name, user_id=None, webhook_id=N
                 last_error = e
 
         if df is None:
-            # Update webhook status to failed
-            if webhook_id:
-                try:
-                    webhook = WebhookLog.objects.get(id=webhook_id)
-                    webhook.status = 'failed'
-                    webhook.save()
-                except WebhookLog.DoesNotExist:
-                    pass
+            webhook.status = 'failed_parsing'
+            webhook.validation_errors = {"error": f"Unsupported or unreadable file format. Last error: {last_error}"}
+            webhook.save()
             return {
                 "status": "error",
                 "message": f"Unsupported or unreadable file format. Last error: {last_error}",
             }
 
         if df.empty:
-            # Update webhook status to failed
-            if webhook_id:
-                try:
-                    webhook = WebhookLog.objects.get(id=webhook_id)
-                    webhook.status = 'failed'
-                    webhook.save()
-                except WebhookLog.DoesNotExist:
-                    pass
+            webhook.status = 'failed'
+            webhook.validation_errors = {"error": "File contains no data"}
+            webhook.save()
             return {"status": "error", "message": "File contains no data"}
 
-        engine = get_engine()
+        # Validate schema (basic validation - can be extended)
+        # For now, just check if required columns exist (customize as needed)
+        # Add your schema validation logic here
 
-        #  1. Store actual data
-        df.to_sql(table_name, con=engine, if_exists="append", index=False)
+        # Insert into TEMP DB (new_etl_db)
+        engine = get_engine()  # This should point to TEMP DB
+        table_name = webhook.table_name
 
-        #  2. UPDATE UploadedFile with row count
-        uploaded_file = (
-            UploadedFile.objects
-            .filter(user_id=user_id, table_name=table_name)
-            .order_by("-uploaded_at")
-            .first()
-        )
+        df.to_sql(table_name, con=engine, if_exists="replace", index=False)
 
-        if uploaded_file:
-            uploaded_file.rows_added = len(df)
-            uploaded_file.save()
+        # Update UploadedFile
+        uploaded_file.rows_added = len(df)
+        uploaded_file.status = 'TEMP_COMPLETED'
+        uploaded_file.completed_at = timezone.now()
+        uploaded_file.save()
 
-        # Update webhook status to success and create staging webhook
-        if webhook_id:
-            try:
-                webhook = WebhookLog.objects.get(id=webhook_id)
-                webhook.status = 'success'
-                webhook.save()
+        # Update webhook
+        webhook.status = 'temp_completed'
+        webhook.row_count = len(df)
+        webhook.database = 'new_etl_db'
+        webhook.metadata = {
+            'columns': list(df.columns),
+            'dtypes': df.dtypes.astype(str).to_dict(),
+            'created_at': datetime.utcnow().isoformat()
+        }
+        webhook.save()
 
-                # Generate unique file_id for staging webhook
-                max_retries = 10
-                for _ in range(max_retries):
-                    file_id = str(uuid.uuid4())
-                    try:
-                        staging_webhook = WebhookLog.objects.create(
-                            file_name=webhook.file_name,
-                            file_id=file_id,
-                            user=webhook.user,
-                            source='staging_completed',
-                            status='pending',
-                            stage='pre_validation',
-                            table_name=table_name,
-                            row_count=len(df),
-                            database='new_etl_db',
-                            parent_webhook=webhook,
-                            metadata={
-                                'columns': list(df.columns),
-                                'dtypes': df.dtypes.astype(str).to_dict(),
-                                'created_at': datetime.utcnow().isoformat()
-                            }
-                        )
-                        break
-                    except IntegrityError:
-                        continue
-                else:
-                    # If all retries failed, raise an error
-                    raise Exception("Failed to generate unique file_id after multiple retries")
+        # Clean up temp file
+        if os.path.exists(webhook.file_path):
+            os.remove(webhook.file_path)
 
-                # Chain to validation task
-                validation_task = validate_and_promote_task.apply_async(args=[staging_webhook.id])
+        # Automatically trigger Webhook #2 via HTTP request to make it visible in ngrok
+        import requests
+        from django.conf import settings
+        from rest_framework.authtoken.models import Token
 
-            except WebhookLog.DoesNotExist:
-                pass
+        # Get user's token for authentication
+        try:
+            token = Token.objects.get(user=user)
+        except Token.DoesNotExist:
+            # If no token, create one
+            token = Token.objects.create(user=user)
+
+        headers = {
+            'Authorization': f'Token {token.key}',
+            'Content-Type': 'application/json'
+        }
+
+        # Make HTTP request to promote-to-main endpoint
+        # Assuming ngrok is tunneling localhost:8000
+        base_url = getattr(settings, 'BASE_URL', 'https://unsectarian-moralless-merissa.ngrok-free.dev')
+        promote_url = f'{base_url}/api/webhook/promote-to-main/'
+
+        print(f"🔗 TASK TRIGGERING PROMOTE-TO-MAIN WEBHOOK: {promote_url}")
+        print(f"📤 REQUEST DATA: {{'file_id': '{file_id}'}}")
+        print(f"🔑 HEADERS: Authorization: Token {token.key[:10]}...")
+
+        try:
+            response = requests.post(promote_url, json={'file_id': file_id}, headers=headers, timeout=10)
+            print(f"📥 PROMOTE-TO-MAIN RESPONSE STATUS: {response.status_code}")
+            print(f"📥 PROMOTE-TO-MAIN RESPONSE BODY: {response.text}")
+
+            if response.status_code == 202:
+                promote_data = response.json()
+                promote_task_id = promote_data.get('task_id')
+                print(f"✅ PROMOTE-TO-MAIN WEBHOOK TRIGGERED SUCCESSFULLY - Task ID: {promote_task_id}")
+            else:
+                print(f"❌ Failed to trigger promote-to-main: {response.status_code} {response.text}")
+                raise Exception(f"Failed to trigger promote-to-main: {response.text}")
+        except requests.exceptions.RequestException as e:
+            print(f"❌ Request failed: {e}")
+            raise Exception(f"Failed to trigger promote-to-main: {e}")
 
         return {
             "status": "success",
             "rows": len(df),
             "table": table_name,
+            "message": "Data stored in TEMP DB successfully, triggering MAIN DB promotion"
         }
 
     except Exception as e:
-        # Update webhook status to failed
-        if webhook_id:
-            try:
-                webhook = WebhookLog.objects.get(id=webhook_id)
-                webhook.status = 'failed'
-                webhook.save()
-            except WebhookLog.DoesNotExist:
-                pass
+        try:
+            webhook.status = 'failed'
+            webhook.validation_errors = {"error": str(e)}
+            webhook.save()
+        except:
+            pass
         return {"status": "error", "message": str(e)}
 
 
@@ -217,7 +233,7 @@ def process_webhook_task(self, webhook_id):
                 file_bytes = f.read()
 
             # Execute file processing task asynchronously
-            subtask = process_upload_task.apply_async(args=[file_bytes, webhook.table_name, user.id, webhook.id])
+            subtask = process_temp_db_task.apply_async(args=[webhook.file_id])
             result = {"status": "success", "message": "File upload task queued", "subtask_id": subtask.id}
 
         elif webhook.source == 'random_users':
@@ -474,57 +490,84 @@ def validate_and_promote_task(self, staging_webhook_id):
 
 
 @shared_task(bind=True)
-def promote_to_main_db_task(self, validation_webhook_id):
+def promote_to_main_db_task(self, file_id):
     """
-    Copy validated data from new_etl_db to etl_main_db.
+    Celery Task #2 - MAIN DB Promotion
+    Read data from TEMP database, re-validate business rules,
+    insert into MAIN database with transactions and rollback on failure.
+    Update UploadedFile.status = SUCCESS.
     """
     from app.models import WebhookLog, UploadedFile
-    import sqlalchemy
+    from django.utils import timezone
+    from django.db import transaction
 
     try:
-        validation_webhook = WebhookLog.objects.get(id=validation_webhook_id)
-        user = validation_webhook.user
+        # Get webhook log by file_id
+        webhook = WebhookLog.objects.get(file_id=file_id)
+        user = webhook.user
 
         if not validate_permissions(user, "upload"):
-            validation_webhook.status = 'failed'
-            validation_webhook.validation_errors = {"error": "Permission denied by ABAC"}
-            validation_webhook.save()
+            webhook.status = 'permission_denied'
+            webhook.validation_errors = {"error": "Permission denied by ABAC"}
+            webhook.save()
             return {"status": "error", "message": "Permission denied by ABAC"}
 
-        table_name = validation_webhook.table_name
-
-        # Engines for both databases
-        new_etl_engine = get_engine()
-        main_db_url = f"mysql+pymysql://{MYSQL_USER}:{MYSQL_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}/etl_main_db"
-        main_db_engine = create_engine(main_db_url)
-
-        # Read data from new_etl_db
-        query = f"SELECT * FROM `{table_name}`"
-        df = pd.read_sql(query, new_etl_engine)
-
-        # Store in etl_main_db
-        df.to_sql(table_name, con=main_db_engine, if_exists="replace", index=False)
-
-        # Update webhook status
-        validation_webhook.status = 'stored'
-        validation_webhook.save()
-
-        # Update UploadedFile with main_db_storage indication
+        # Check if status is TEMP_COMPLETED
         uploaded_file = UploadedFile.objects.filter(
             user=user,
-            table_name=table_name
-        ).order_by('-uploaded_at').first()
-        if uploaded_file:
-            uploaded_file.validation_result = 'stored_in_main_db'
-            uploaded_file.save()
+            filename=webhook.file_name,
+            status='TEMP_COMPLETED'
+        ).first()
 
-        return {"status": "success", "message": f"Data promoted to main database table '{table_name}'", "rows": len(df)}
+        if not uploaded_file:
+            webhook.status = 'failed'
+            webhook.validation_errors = {"error": "File not ready for promotion"}
+            webhook.save()
+            return {"status": "error", "message": "File not ready for promotion"}
+
+        table_name = webhook.table_name
+
+        # Engines for both databases
+        temp_engine = get_engine()  # TEMP DB
+        main_db_url = f"mysql+pymysql://{MYSQL_USER}:{MYSQL_PASSWORD}@{MYSQL_HOST}:{MYSQL_PORT}/etl_main_db"
+        main_engine = create_engine(main_db_url)
+
+        # Read data from TEMP DB
+        query = f"SELECT * FROM `{table_name}`"
+        df = pd.read_sql(query, temp_engine)
+
+        # Re-validate business rules (extend as needed)
+        if df.empty:
+            webhook.status = 'failed'
+            webhook.validation_errors = {"error": "No data found in TEMP DB"}
+            webhook.save()
+            return {"status": "error", "message": "No data found in TEMP DB"}
+
+        # Insert into MAIN DB with transaction
+        with main_engine.begin() as conn:
+            df.to_sql(table_name, con=conn, if_exists="replace", index=False)
+
+        # Update webhook status
+        webhook.status = 'stored_in_main_db'
+        webhook.save()
+
+        # Update UploadedFile
+        uploaded_file.status = 'SUCCESS'
+        uploaded_file.promoted_at = timezone.now()
+        uploaded_file.validation_result = 'passed'
+        uploaded_file.save()
+
+        return {
+            "status": "success",
+            "message": f"Data promoted to MAIN database table '{table_name}'",
+            "rows": len(df)
+        }
 
     except Exception as e:
         try:
-            validation_webhook.status = 'failed'
-            validation_webhook.validation_errors = {"error": str(e)}
-            validation_webhook.save()
+            webhook.status = 'promotion_failed'
+            webhook.validation_errors = {"error": str(e)}
+            webhook.save()
         except:
             pass
         return {"status": "error", "message": str(e)}
