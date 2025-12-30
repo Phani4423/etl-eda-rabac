@@ -119,6 +119,7 @@ class FileDetails(models.Model):
     file_size = models.PositiveIntegerField()  # File size in bytes
     file_type = models.CharField(max_length=50)  # File extension or type
     temp_path = models.CharField(max_length=500)  # Temporary file path
+    source = models.CharField(max_length=50, default='file_upload')  # 'file_upload'
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     uploaded_at = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=20, default='stored')  # 'stored', 'processing', 'processed', 'failed'

@@ -15,8 +15,6 @@ from app.models import UploadedFile
 from .abac import validate_permissions
 from data.celery import app
 
-API_NINJAS_RANDOM_USER_API_URL = "https://api.api-ninjas.com/v2/randomuser"
-API_NINJAS_KEY = "wauPMBxuKFuh+IbSVCcyVg==IFt4kF99StYj9wp8"
 MYSQL_USER = os.environ.get("MYSQL_USER", "root")
 MYSQL_PASSWORD = os.environ.get("MYSQL_PASSWORD", "root")
 MYSQL_HOST = os.environ.get("MYSQL_HOST", "localhost")
@@ -235,11 +233,6 @@ def process_webhook_task(self, webhook_id):
             subtask = process_temp_db_task.apply_async(args=[webhook.file_id])
             result = {"status": "success", "message": "File upload task queued", "subtask_id": subtask.id}
 
-        elif webhook.source == 'random_users':
-            # Process random users fetch asynchronously
-            subtask = fetch_random_users_task.apply_async(args=[webhook.count, user.id, webhook.id])
-            result = {"status": "success", "message": "Random users fetch task queued", "subtask_id": subtask.id}
-
         else:
             raise ValueError(f"Unknown source: {webhook.source}")
 
@@ -318,122 +311,7 @@ def log_file_upload_task(self, user_id, file_type, file_count, organization):
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
-@shared_task(bind=True)
-def fetch_random_users_task(self, count, user_id, webhook_id=None):
-    """
-    Fetch random users from API and store in MySQL.
-    """
-    from app.models import User, WebhookLog
-    import sqlalchemy
 
-    try:
-        user = User.objects.get(id=user_id)
-    except User.DoesNotExist:
-        return {"status": "error", "message": "User not found"}
-
-    if not validate_permissions(user, "upload"):
-        return {"status": "error", "message": "Permission denied by ABAC"}
-
-    # Update webhook status to processing
-    if webhook_id:
-        try:
-            webhook = WebhookLog.objects.get(id=webhook_id)
-            webhook.status = 'processing'
-            webhook.save()
-        except WebhookLog.DoesNotExist:
-            pass
-
-    try:
-        headers = {"X-Api-Key": API_NINJAS_KEY}
-        response = requests.get(
-            API_NINJAS_RANDOM_USER_API_URL,
-            headers=headers,
-            params={"count": count},
-            timeout=10,
-        )
-        response.raise_for_status()
-
-        users = response.json()
-
-        # ✅ CRITICAL FIX
-        if not isinstance(users, list):
-            # Update webhook status to failed
-            if webhook_id:
-                try:
-                    webhook = WebhookLog.objects.get(id=webhook_id)
-                    webhook.status = 'failed'
-                    webhook.save()
-                except WebhookLog.DoesNotExist:
-                    pass
-            return {"status": "error", "message": "API returned unexpected format"}
-
-        df = pd.DataFrame(users)
-        df["fetched_at"] = datetime.utcnow()
-
-        engine = get_engine()
-        table_name = "random_users"
-
-        df.to_sql(table_name, con=engine, if_exists="append", index=False)
-
-        # Update webhook status to success and create staging webhook
-        if webhook_id:
-            try:
-                webhook = WebhookLog.objects.get(id=webhook_id)
-                webhook.status = 'success'
-                webhook.save()
-
-                # Generate unique file_id for staging webhook
-                max_retries = 10
-                for _ in range(max_retries):
-                    file_id = str(uuid.uuid4())
-                    try:
-                        staging_webhook = WebhookLog.objects.create(
-                            file_name=webhook.file_name,
-                            file_id=file_id,
-                            user=webhook.user,
-                            source='staging_completed',
-                            status='pending',
-                            stage='pre_validation',
-                            table_name=table_name,
-                            row_count=len(df),
-                            database='new_etl_db',
-                            parent_webhook=webhook,
-                            metadata={
-                                'columns': list(df.columns),
-                                'dtypes': df.dtypes.astype(str).to_dict(),
-                                'created_at': datetime.utcnow().isoformat()
-                            }
-                        )
-                        break
-                    except IntegrityError:
-                        continue
-                else:
-                    # If all retries failed, raise an error
-                    raise Exception("Failed to generate unique file_id after multiple retries")
-
-                # Chain to validation task
-                validation_task = validate_and_promote_task.apply_async(args=[staging_webhook.id])
-
-            except WebhookLog.DoesNotExist:
-                pass
-
-        return {
-            "status": "success",
-            "message": f"Random user data successfully stored in table '{table_name}'",
-            "table": table_name,
-            "rows": len(df),
-        }
-
-    except Exception as e:
-        # Update webhook status to failed
-        if webhook_id:
-            try:
-                webhook = WebhookLog.objects.get(id=webhook_id)
-                webhook.status = 'failed'
-                webhook.save()
-            except WebhookLog.DoesNotExist:
-                pass
-        return {"status": "error", "message": str(e)}
 
 
 @shared_task(bind=True)

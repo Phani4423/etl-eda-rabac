@@ -1,18 +1,16 @@
 from django.urls import path
 from .views import (
-    FileUploadAPIView, FetchRandomUsersAPIView, TaskStatusAPIView,
-    RegisterAPIView, LoginAPIView, MeAPIView, UserFeaturesAPIView,
+    FileUploadAPIView, TaskStatusAPIView,
+    LoginAPIView, MeAPIView, UserFeaturesAPIView,
     UploadedFileListAPIView, DatabaseRecordsAPIView, UserManagementAPIView,
     UserPermissionsAPIView, WebhookAPIView, StartProcessingWebhookAPIView,
     StoreMetadataAPIView, PromoteToMainWebhookAPIView, StoreFileDetailsAPIView,
-    TriggerProcessingWebhookAPIView, FetchTempDataAPIView
+    TriggerProcessingWebhookAPIView, FetchTempDataAPIView, APIEndpointsAPIView
 )
 
 urlpatterns = [
-    path("register/", RegisterAPIView.as_view(), name="register"),
     path("login/", LoginAPIView.as_view(), name="login"),
     path("upload/", FileUploadAPIView.as_view(), name="file-upload"),
-    path("fetch-random-users/", FetchRandomUsersAPIView.as_view(), name="fetch-random-users"),
     path("task-status/<str:task_id>/", TaskStatusAPIView.as_view(), name="task-status"),
     path("me/", MeAPIView.as_view(), name="me"),
     path("my-features/", UserFeaturesAPIView.as_view(), name="my-features"),
@@ -28,4 +26,5 @@ urlpatterns = [
     path("webhook/<str:file_id>/", WebhookAPIView.as_view(), name="webhook-detail"),
     path("store-file-details/", StoreFileDetailsAPIView.as_view(), name="store-file-details"),
     path("fetch-temp-data/", FetchTempDataAPIView.as_view(), name="fetch-temp-data"),
+    path("api-endpoints/", APIEndpointsAPIView.as_view(), name="api-endpoints"),
 ]

@@ -13,12 +13,7 @@ class FileUploadSerializer(serializers.Serializer):
     table_name = serializers.CharField(required=False, allow_blank=True)
 
 
-class RandomUserFetchSerializer(serializers.Serializer):
-    """
-    Serializer for random user fetch API ETL.
-    - count: number of random users to fetch (default: 2)
-    """
-    count = serializers.IntegerField(required=False, default=2, min_value=1, max_value=100)
+
 
 
 class UploadedFileSerializer(serializers.ModelSerializer):
@@ -52,15 +47,13 @@ class PermissionAssignmentSerializer(serializers.Serializer):
 class WebhookSerializer(serializers.Serializer):
     """
     Serializer for webhook API POST requests.
-    - source: 'file_upload' or 'random_users'
+    - source: 'file_upload'
     - file: required for file_upload
     - table_name: optional for file_upload
-    - count: required for random_users
     """
-    source = serializers.ChoiceField(choices=[('file_upload', 'File Upload'), ('random_users', 'Random Users')])
+    source = serializers.ChoiceField(choices=[('file_upload', 'File Upload')])
     file = serializers.FileField(required=False)
     table_name = serializers.CharField(required=False, allow_blank=True)
-    count = serializers.IntegerField(required=False, min_value=1, max_value=100)
 
 
 class WebhookLogSerializer(serializers.ModelSerializer):

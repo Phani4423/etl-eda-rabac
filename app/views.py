@@ -59,7 +59,6 @@ def get_allowed_features(user):
     features = []
     if validate_permissions(user, "upload"):
         features.append("upload_file")
-        features.append("fetch_random_users")
     if validate_permissions(user, "read"):
         features.append("uploaded_files")
         features.append("database_records")
@@ -113,27 +112,7 @@ from rest_framework.permissions import AllowAny
 
 # ABAC import
 from .abac import validate_permissions
-from .serializers_auth import RegisterSerializer, LoginSerializer, UserCreateSerializer
-
-# ========== User Registration =============
-
-from drf_yasg.utils import swagger_auto_schema
-from rest_framework.views import APIView
-
-
-class RegisterAPIView(APIView):
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        serializer = RegisterSerializer(data=request.data)
-        if serializer.is_valid():
-            user = serializer.save()
-            token, _ = Token.objects.get_or_create(user=user)
-            return Response(
-                {"token": token.key, "username": user.username, "role": user.role}
-            )
-        return Response(serializer.errors, status=400)
-
+from .serializers_auth import LoginSerializer, UserCreateSerializer
 
 # ========== User Login =============
 
@@ -182,7 +161,6 @@ from rest_framework.response import Response
 
 from .serializers import (
     FileUploadSerializer,
-    RandomUserFetchSerializer,
     PermissionAssignmentSerializer,
     WebhookSerializer,
     WebhookLogSerializer,
@@ -288,10 +266,10 @@ class FileUploadAPIView(generics.GenericAPIView):
 
         # Validate file type
         file_extension = django_file.name.split('.')[-1].lower() if '.' in django_file.name else 'unknown'
-        allowed_extensions = ['csv', 'xml', 'json', 'xlsx', 'xls']
+        allowed_extensions = ['csv', 'xlsx', 'xls']
         if file_extension not in allowed_extensions:
             return Response(
-                {"error": "File is not valid. Only CSV, XML, JSON, and Excel files are allowed."},
+                {"error": "only accept excel and csv files"},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -378,74 +356,7 @@ class FileUploadAPIView(generics.GenericAPIView):
             )
 
 
-class FetchRandomUsersAPIView(generics.GenericAPIView):
-    """
-    POST /fetch-random-users/
 
-    Triggers real-time API ingestion and
-    registers it in UploadedFile list.
-    """
-
-    serializer_class = RandomUserFetchSerializer
-    renderer_classes = (JSONRenderer, BrowsableAPIRenderer)
-
-    def post(self, request, *args, **kwargs):
-        user = request.user
-
-        #  ABAC: Only allow if user has upload permission
-        if not validate_permissions(user, "upload"):
-            return Response(
-                {"error": "Access denied by ABAC policy."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        # Validate input
-        serializer = self.get_serializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-        count = serializer.validated_data.get("count", 2)
-
-        try:
-            # Generate unique file_id
-            file_id = str(uuid.uuid4())
-
-            # Save to WebhookLog with status='pending'
-            webhook = WebhookLog.objects.create(
-                file_name="random_users_api.json",
-                file_id=file_id,
-                user=user,
-                source="random_users",
-                count=count,
-                status='pending',
-            )
-
-            # Save to UploadedFile
-            UploadedFile.objects.create(
-                filename="random_users_api.json",
-                table_name="random_users",
-                user=user,
-                rows_added=count
-            )
-
-            # Trigger the Celery task to process the webhook
-            from app.tasks import process_webhook_task
-            task = process_webhook_task.delay(webhook.id)
-
-            return Response(
-                {
-                    "message": "Real-time API ingestion started",
-                    "task_id": task.id,
-                    "table_name": "random_users",
-                },
-                status=status.HTTP_202_ACCEPTED,
-            )
-
-        except Exception as e:
-            return Response(
-                {"error": str(e)},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
 
 
 class DatabaseRecordsAPIView(APIView):
@@ -800,12 +711,6 @@ class APIEndpointsAPIView(APIView):
 
         endpoints = [
             {
-                "name": "register",
-                "url": request.build_absolute_uri(reverse("register")),
-                "method": "POST",
-                "description": "User registration"
-            },
-            {
                 "name": "login",
                 "url": request.build_absolute_uri(reverse("login")),
                 "method": "POST",
@@ -835,12 +740,7 @@ class APIEndpointsAPIView(APIView):
                 "method": "POST",
                 "description": "Upload file for ETL processing"
             },
-            {
-                "name": "fetch-random-users",
-                "url": request.build_absolute_uri(reverse("fetch-random-users")),
-                "method": "POST",
-                "description": "Fetch random users from API"
-            },
+
             {
                 "name": "database-records",
                 "url": request.build_absolute_uri(reverse("database-records")),
@@ -1090,6 +990,16 @@ class StoreFileDetailsAPIView(APIView):
                     type=openapi.TYPE_STRING,
                     description="Temporary file path"
                 ),
+                "source": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    description="Source of the data",
+                    default="file_upload"
+                ),
+                "count": openapi.Schema(
+                    type=openapi.TYPE_INTEGER,
+                    description="Number of items for API data",
+                    default=0
+                ),
             },
         ),
     )
@@ -1231,7 +1141,7 @@ class TriggerProcessingWebhookAPIView(APIView):
             file_details.status = 'processing'
             file_details.save()
 
-            # Trigger Celery Task: process_temp_db_task with file details
+            # For file uploads, trigger process_temp_db_task
             from app.tasks import process_temp_db_task
             task = process_temp_db_task.delay(file_id)
 
